@@ -37,7 +37,6 @@ A full Arabic description of the project, the demo scenario and the simulation l
 | `docs/API.md` | The HTTP surface: every endpoint, request, response and error code. |
 | `docs/REPORT-PLAN.md` | The structure the written report follows. |
 | `docs/demo-script-ar.md` | The spoken demo script (Arabic). |
-| `screenshots/` | Screenshots of the running system. |
 | `Dockerfile`, `docker-compose.yml` | Build and run all five services with one command. |
 | `.env.example` | Every environment variable with a working local default. |
 
