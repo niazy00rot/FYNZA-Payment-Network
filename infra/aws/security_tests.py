@@ -57,7 +57,7 @@ def app_admin_test(base, phone, password):
 
 def main():
     bucket = os.environ["FYNZA_BUCKET"]
-    base = os.environ.get("FYNZA_BASE", "http://100.29.47.11")
+    base = os.environ.get("FYNZA_BASE", "https://fynza.100.29.47.11.nip.io")
     key = "identity/security-test.txt"
     results = []
 

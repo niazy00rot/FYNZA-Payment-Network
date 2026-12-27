@@ -229,7 +229,8 @@ a fresh database and an existing one on the same shape.
 
 ## 7. AWS: what runs, and where it is defined
 
-The application is deployed and live at **http://100.29.47.11**. It is a real deployment, not a
+The application is deployed and live at **https://fynza.100.29.47.11.nip.io** (plain
+`http://100.29.47.11` redirects there). It is a real deployment, not a
 local demo: the same code in this archive is what answers there.
 
 Every cloud resource is created by a script in `infra/aws/`, so the whole structure can be rebuilt

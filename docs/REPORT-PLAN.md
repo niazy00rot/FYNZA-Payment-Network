@@ -1,7 +1,7 @@
 # FYNZA — report, deck and demo plan (post-rebuild)
 
 Everything below describes the system as it is built now, not the older TranSec build.
-Sources of truth: the running app at http://100.29.47.11, `infra/aws/provision.py`,
+Sources of truth: the running app at https://fynza.100.29.47.11.nip.io, `infra/aws/provision.py`,
 `infra/aws/security_tests.py`, and the test suite in `tests/acceptance.test.ts`.
 
 ## Facts to cite (verified, do not round up)
