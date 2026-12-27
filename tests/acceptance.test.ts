@@ -84,7 +84,7 @@ after(async () => {
 });
 
 test('acceptance 1: a transfer from bank A to bank B settles in seconds and shows in the recipient balance', async () => {
-  const sender = await login('01032137407');
+  const sender = await login('01000000000');
   const before = await api('/api/me', {}, sender.token);
   assert.equal(before.status, 200);
 
@@ -97,7 +97,7 @@ test('acceptance 1: a transfer from bank A to bank B settles in seconds and show
       body: JSON.stringify({ amount: 250, phone: '01122334455', note: 'تجربة تحويل بين بنكين' }),
       headers: { 'idempotency-key': `acc1-${started}` },
     },
-    '01032137407@fynza.local',
+    '01000000000@fynza.local',
   );
   const elapsed = Date.now() - started;
 
@@ -195,7 +195,7 @@ test('you cannot transfer to your own account', async () => {
 });
 
 test('a recipient can be found by name and added as a beneficiary', async () => {
-  const user = await login('01032137407');
+  const user = await login('01000000000');
   const search = await api('/api/resolve?name=Hadir', {}, user.token);
   assert.equal(search.status, 200);
   assert.ok(search.body.matches.length >= 1);
@@ -284,7 +284,7 @@ test('the verification code goes to the email on the account and marks it verifi
 });
 
 test('a wrong password is rejected and no session is issued', async () => {
-  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'wrong-password' }) });
+  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'wrong-password' }) });
   assert.equal(result.status, 401);
   assert.equal(result.body.code, 'INVALID_CREDENTIALS');
   assert.equal(result.body.token, undefined);
@@ -464,9 +464,9 @@ test('five wrong passwords lock the account, the right password is refused while
 
 test('the seeded customer accounts never lock themselves out', async () => {
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'wrong-password' }) });
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'wrong-password' }) });
   }
-  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'Fynza#2026' }) });
+  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'Fynza#2026' }) });
   assert.equal(result.status, 200, JSON.stringify(result.body));
 });
 
@@ -475,7 +475,7 @@ test('the seeded customer accounts never lock themselves out', async () => {
 // ---------------------------------------------------------------------------
 
 test('a transfer to a number with no account is refused and written to the audit log', async () => {
-  const user = await login('01032137407');
+  const user = await login('01000000000');
   const before = await api('/api/me', {}, user.token);
   const result = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01599998888' }) }, user.token);
   assert.equal(result.status, 404);

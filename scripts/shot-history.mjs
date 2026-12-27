@@ -25,6 +25,6 @@ const tabs = await page.$$('button');
 for (const t of tabs) { const label = await page.evaluate((e) => e.textContent, t); if (label.trim() === 'Received') { await t.click(); break; } }
 await shot('h-sara-received-desktop', D, true);
 await shot('h-sara-received-phone', M, true);
-await as('01032137407');
+await as('01000000000');
 await shot('h-abdallah-all-desktop', D, true);
 await browser.close();

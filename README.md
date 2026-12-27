@@ -106,7 +106,7 @@ All demo passwords are `demo1234`. They are seeded only when `SEED_DEMO` is not 
 
 | Name | Phone | Bank | Balance (EGP) |
 |---|---|---|---|
-| Abdallah Nasser | 01032137407 | Nile Bank | 12,450.75 |
+| Abdallah Nasser | 01000000000 | Nile Bank | 12,450.75 |
 | Ahmed Samir | 01233445566 | Nile Bank | 3,200.00 |
 | Mariam Adel | 01144556677 | Nile Bank | 8,900.00 |
 | Sara Mahmoud | 01122334455 | Horizon Bank | 6,780.50 |

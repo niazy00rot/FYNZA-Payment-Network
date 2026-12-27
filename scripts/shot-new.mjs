@@ -9,7 +9,7 @@ const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 900 });
 await page.goto(`${B}/login`, { waitUntil: 'networkidle2' });
-const user = await login('01032137407', 'demo1234');
+const user = await login('01000000000', 'demo1234');
 await page.evaluate((t) => localStorage.setItem('transec.token', t), user.token);
 for (const [path, name] of [['/sessions','fynza-11-sessions'], ['/limits','fynza-12-limits']]) {
   await page.goto(B + path, { waitUntil: 'networkidle2' });

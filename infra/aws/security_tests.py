@@ -84,7 +84,7 @@ def main():
     else:
         print("SKIP IAM denial: no network key in the environment")
 
-    results.append(app_admin_test(base, os.environ.get("FYNZA_USER_PHONE", "01032137407"), os.environ.get("FYNZA_USER_PASSWORD", "demo1234")))
+    results.append(app_admin_test(base, os.environ.get("FYNZA_USER_PHONE", "01000000000"), os.environ.get("FYNZA_USER_PASSWORD", "demo1234")))
 
     passed = sum(1 for r in results if r)
     print(f"\n{passed}/{len(results)} security checks passed")

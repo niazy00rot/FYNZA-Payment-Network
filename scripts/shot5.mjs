@@ -6,7 +6,7 @@ const page = await browser.newPage();
 const D={width:1440,height:900};
 const shot=async(n,vp=D,full=false,w=1500)=>{await page.setViewport(vp);await new Promise(r=>setTimeout(r,w));await page.screenshot({path:`/downloads/live2/${n}.png`,fullPage:full});console.log(n);};
 await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await shot('r5-login');
-const c = await login('01032137407','Fynza#2026');
+const c = await login('01000000000','Fynza#2026');
 await page.evaluate(t=>localStorage.setItem('transec.token',t), c.token);
 await page.goto(`${B}/`,{waitUntil:'networkidle2'}); await shot('r5-home',D,true,2200);
 await browser.close();

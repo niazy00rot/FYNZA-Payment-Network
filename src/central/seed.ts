@@ -17,7 +17,7 @@ interface SeededCustomer {
 }
 
 export const SEEDED_CUSTOMERS: SeededCustomer[] = [
-  { phone: '01032137407', fullName: 'Abdallah Nasser', bankId: 'bank-a', accountNumber: '100000000001', balanceMinor: 1_245_075 },
+  { phone: '01000000000', fullName: 'Abdallah Nasser', bankId: 'bank-a', accountNumber: '100000000001', balanceMinor: 1_245_075 },
   { phone: '01233445566', fullName: 'Ahmed Samir', bankId: 'bank-a', accountNumber: '100000000002', balanceMinor: 320_000 },
   { phone: '01144556677', fullName: 'Mariam Adel', bankId: 'bank-a', accountNumber: '100000000003', balanceMinor: 890_000 },
   { phone: '01122334455', fullName: 'Sara Mahmoud', bankId: 'bank-b', accountNumber: '200000000001', balanceMinor: 678_050 },
@@ -27,9 +27,9 @@ export const SEEDED_CUSTOMERS: SeededCustomer[] = [
 ];
 
 const SEEDED_BENEFICIARIES: { owner: string; phone: string }[] = [
-  { owner: '01032137407', phone: '01122334455' },
-  { owner: '01032137407', phone: '01099887766' },
-  { owner: '01032137407', phone: '01233445566' },
+  { owner: '01000000000', phone: '01122334455' },
+  { owner: '01000000000', phone: '01099887766' },
+  { owner: '01000000000', phone: '01233445566' },
 ];
 
 /**

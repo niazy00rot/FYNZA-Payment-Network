@@ -93,7 +93,7 @@ async function main() {
   await page.waitForSelector('#username');
   await shot(page, 'live-01-login', true);
 
-  await login(page, '01032137407');
+  await login(page, '01000000000');
   await shot(page, 'live-02-home');
 
   // cross-bank transfer
@@ -160,7 +160,7 @@ async function main() {
   watch(mobile);
   await mobile.setViewport({ width: 390, height: 844, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   await mobile.goto(`${central.url}/login`, { waitUntil: 'networkidle2' });
-  await login(mobile, '01032137407');
+  await login(mobile, '01000000000');
   await shot(mobile, 'live-10-mobile-home');
   await mobile.goto(`${central.url}/transfer`, { waitUntil: 'networkidle2' });
   await new Promise((r) => setTimeout(r, 700));

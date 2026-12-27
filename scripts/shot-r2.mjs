@@ -31,7 +31,7 @@ const clickText = async (label) => {
   return false;
 };
 
-await as('01032137407');
+await as('01000000000');
 await shot('r2-home-desktop', D, true);
 await shot('r2-home-phone', M, true);
 

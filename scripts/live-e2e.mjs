@@ -82,7 +82,7 @@ await page.goto(BASE, { waitUntil: 'networkidle2' });
 await page.waitForSelector('#username');
 await shot(page, 'live-01-login', true);
 
-await login(page, '01032137407');
+await login(page, '01000000000');
 await shot(page, 'live-02-home');
 
 const body1 = await transfer(page, '01122334455', 'Sara Mahmoud', '250', 'Transfer complete');

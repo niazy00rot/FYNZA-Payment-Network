@@ -1,6 +1,6 @@
 import puppeteer from 'puppeteer-core';
 const BASE = 'http://transec.test';
-const login = await fetch('http://100.29.47.11/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone: '01032137407', password: 'demo1234' }) });
+const login = await fetch('http://100.29.47.11/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone: '01000000000', password: 'demo1234' }) });
 const session = await login.json();
 const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new',
   args: ['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP transec.test 100.29.47.11'] });

@@ -14,7 +14,7 @@ const shot = async (path, name, vp) => {
 const D = { width: 1440, height: 900 }, M = { width: 390, height: 844, isMobile: true, deviceScaleFactor: 2 };
 await shot('/login', 'r1-login-desktop', D);
 await shot('/login', 'r1-login-phone', M);
-const user = await login('01032137407', 'demo1234');
+const user = await login('01000000000', 'demo1234');
 await page.setViewport(D);
 await page.goto(`${B}/login`, { waitUntil: 'networkidle2' });
 await page.evaluate((t) => localStorage.setItem('transec.token', t), user.token);

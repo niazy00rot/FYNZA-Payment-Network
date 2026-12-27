@@ -47,7 +47,7 @@ export const LOGIN_WINDOW_SECONDS = Number(process.env.LOGIN_WINDOW_SECONDS ?? 3
 export const LOGIN_LOCK_SECONDS = Number(process.env.LOGIN_LOCK_SECONDS ?? 900);
 export const LOGIN_MAX_ATTEMPTS_PER_SOURCE = Number(process.env.LOGIN_MAX_ATTEMPTS_PER_SOURCE ?? 30);
 export const LOGIN_DEMO_EXEMPT = process.env.LOGIN_DEMO_EXEMPT !== 'false';
-export const SEEDED_PHONES = ['01032137407', '01233445566', '01144556677', '01122334455', '01555667788', '01099887766', '01277889900', '01000000001'];
+export const SEEDED_PHONES = ['01000000000', '01233445566', '01144556677', '01122334455', '01555667788', '01099887766', '01277889900', '01000000001'];
 
 /** Daily transfer allowance per account, in minor units (piastres). */
 export const DAILY_LIMIT_MINOR = Number(process.env.DAILY_LIMIT_MINOR ?? 2_000_000); // 20,000 EGP

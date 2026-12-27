@@ -18,7 +18,7 @@ const signIn = async (phone, password) => {
 };
 await go('/login'); await shot('fynza-05-login-desktop'); await shot('fynza-05-login-phone', M, false, 600);
 await go('/register'); await shot('fynza-06-register-desktop');
-await signIn('01032137407','Fynza#2026');
+await signIn('01000000000','Fynza#2026');
 await go('/'); await shot('fynza-07-home', D, true, 2200); await shot('fynza-15-home-phone', M, true, 1200);
 await go('/transfer'); await shot('fynza-08-transfer');
 await go('/history'); await shot('fynza-09-history', D, true);

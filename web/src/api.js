@@ -69,7 +69,7 @@ const MOCK_LATENCY = 650;
 
 function createMockWorld() {
   const accounts = [
-    { accountNumber: '01032137407', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75, status: 'active' },
+    { accountNumber: '01000000000', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75, status: 'active' },
     { accountNumber: '01233445566', name: 'Ahmed Samir', bank: 'Nile Bank', balance: 3200, status: 'active' },
     { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 6780.5, status: 'active' },
     { accountNumber: '01555667788', name: 'Nour Hassan', bank: 'Horizon Bank', balance: 4150.25, status: 'active' },
@@ -479,7 +479,7 @@ export const api = {
   resetMock: mockReset,
   isMock: () => getMode() === 'mock',
   demoAccounts: [
-    { accountNumber: '01032137407', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75 },
+    { accountNumber: '01000000000', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75 },
     { accountNumber: '01144556677', name: 'Mariam Adel', bank: 'Nile Bank', balance: 8900 },
     { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 6780.5 },
   ],

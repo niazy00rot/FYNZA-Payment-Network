@@ -29,7 +29,7 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(candidate, expected);
 }
 
-/** Normalises Egyptian mobile numbers: +20 10 3213 7407 -> 01032137407 */
+/** Normalises Egyptian mobile numbers: +20 10 3213 7407 -> 01000000000 */
 export function normalizePhone(raw: string): string {
   let value = raw.replace(/[^\d+]/g, '');
   if (value.startsWith('+20')) value = `0${value.slice(3)}`;

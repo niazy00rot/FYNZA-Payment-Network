@@ -186,7 +186,7 @@ async function main() {
   console.log(`  bank A   ->  http://localhost:${PORTS.bankA}/health`);
   console.log(`  bank B   ->  http://localhost:${PORTS.bankB}/health`);
   console.log('');
-  console.log('  demo login: 01032137407 / demo1234');
+  console.log('  demo login: 01000000000 / demo1234');
   console.log('');
 }
 
