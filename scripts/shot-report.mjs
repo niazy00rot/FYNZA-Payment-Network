@@ -1,0 +1,44 @@
+import puppeteer from 'puppeteer-core';
+import { readFileSync } from 'node:fs';
+const HOST = 'fynza.100.29.47.11.nip.io';
+const B = `https://${HOST}`;
+const login = async (phone, password) => (await fetch(`${B}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone, password }) })).json();
+const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new',
+  args: ['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors'] });
+const page = await browser.newPage();
+const D = { width: 1440, height: 900 }, M = { width: 390, height: 844, isMobile: true, deviceScaleFactor: 2 };
+const OUT = '/tmp/build/report2/';
+const shot = async (name, vp = D, full = false, wait = 1500) => { await page.setViewport(vp); await new Promise(r=>setTimeout(r,wait)); await page.screenshot({ path: OUT + name + '.png', fullPage: full }); console.log(name); };
+const go = async (path) => { await page.goto(B + path, { waitUntil: 'networkidle2' }); await new Promise(r=>setTimeout(r,1500)); };
+const signIn = async (phone, password) => {
+  const u = await login(phone, password);
+  await page.goto(`${B}/login`, { waitUntil: 'networkidle2' });
+  await page.evaluate((t) => localStorage.setItem('transec.token', t), u.token);
+  return u;
+};
+await go('/login'); await shot('fynza-05-login-desktop'); await shot('fynza-05-login-phone', M, false, 600);
+await go('/register'); await shot('fynza-06-register-desktop');
+await signIn('01032137407','Fynza#2026');
+await go('/'); await shot('fynza-07-home', D, true, 2200); await shot('fynza-15-home-phone', M, true, 1200);
+await go('/transfer'); await shot('fynza-08-transfer');
+await go('/history'); await shot('fynza-09-history', D, true);
+await go('/receive'); await shot('fynza-10-receive', D, false);
+await go('/deposit'); await shot('fynza-17-deposit');
+await go('/withdraw'); await shot('fynza-18-withdraw');
+await go('/limits'); await shot('fynza-11-limits');
+await go('/sessions'); await shot('fynza-12-sessions');
+await go('/identity'); await shot('fynza-14-identity-empty');
+await page.evaluate(() => localStorage.setItem('transec.theme','dark'));
+await go('/'); await shot('fynza-16-dark-home', D, true, 2000);
+await page.evaluate(() => localStorage.setItem('transec.theme','light'));
+const adminToken = readFileSync('/tmp/admintoken','utf8').trim();
+await page.goto(`${B}/login`, { waitUntil: 'networkidle2' });
+await page.evaluate((t) => localStorage.setItem('transec.token', t), adminToken);
+await go('/admin/logs'); await shot('fynza-04-audit');
+await go('/admin/users'); await shot('fynza-02-admin');
+await go('/admin/reconciliation');
+const btns = await page.$$('button');
+for (const b of btns) { const t = await page.evaluate(e=>e.textContent||'', b); if (t.includes('Run check')) { await b.click(); break; } }
+await new Promise(r=>setTimeout(r,3500));
+await shot('fynza-13-reconciliation', D, true);
+await browser.close();

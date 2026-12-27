@@ -1,0 +1,531 @@
+import type { Pool, PoolClient } from '../shared/db';
+import type { RecentRecipient } from './fraud/engine';
+
+export interface UserRow {
+  id: string;
+  phone: string;
+  email: string | null;
+  email_verified: boolean;
+  full_name: string;
+  password_hash: string;
+  bank_id: string;
+  account_number: string;
+  role: string;
+  status: string;
+  deleted_at: Date | null;
+  last_login_at: Date | null;
+  created_at: Date;
+  transfer_limit_minor: string | null;
+  failed_logins: number;
+  last_failed_login_at: Date | null;
+  locked_until: Date | null;
+}
+
+export interface BeneficiaryRow {
+  id: string;
+  user_id: string;
+  name: string;
+  phone: string | null;
+  bank_id: string;
+  account_number: string;
+  created_at: Date;
+}
+
+export interface TransferRow {
+  id: string;
+  reference: string;
+  user_id: string;
+  idempotency_key: string | null;
+  from_bank: string;
+  from_account: string;
+  from_name: string;
+  to_bank: string;
+  to_account: string;
+  to_name: string;
+  to_phone: string | null;
+  amount_minor: string;
+  currency: string;
+  note: string | null;
+  status: 'pending' | 'settled' | 'refused' | 'failed';
+  failure_code: string | null;
+  failure_reason: string | null;
+  ipn_settlement_id: string | null;
+  latency_ms: number | null;
+  created_at: Date;
+  settled_at: Date | null;
+}
+
+export interface AlertRow {
+  id: string;
+  account_number: string;
+  user_id: string | null;
+  rule: string;
+  distinct_recipients: number;
+  window_seconds: number;
+  transfer_id: string | null;
+  detail: Record<string, unknown>;
+  status: 'open' | 'released';
+  created_at: Date;
+  released_at: Date | null;
+}
+
+export async function findUserByPhone(pool: Pool, phone: string): Promise<UserRow | null> {
+  const res = await pool.query<UserRow>('select * from users where phone = $1', [phone]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function findUserById(pool: Pool, id: string): Promise<UserRow | null> {
+  const res = await pool.query<UserRow>('select * from users where id = $1', [id]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function findUserByAccount(pool: Pool, accountNumber: string): Promise<UserRow | null> {
+  const res = await pool.query<UserRow>('select * from users where account_number = $1', [accountNumber]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function listUsers(pool: Pool): Promise<UserRow[]> {
+  const res = await pool.query<UserRow>('select * from users order by created_at asc');
+  return res.rows;
+}
+
+export interface CreateUserInput {
+  id: string;
+  phone: string;
+  email?: string | null;
+  fullName: string;
+  passwordHash: string;
+  bankId: string | null;
+  accountNumber: string | null;
+  role?: 'user' | 'admin';
+}
+
+export async function insertUser(pool: Pool, input: CreateUserInput): Promise<{ user: UserRow; created: boolean }> {
+  const res = await pool.query<UserRow>(
+    `insert into users (id, phone, email, full_name, password_hash, bank_id, account_number, role)
+     values ($1,$2,$3,$4,$5,$6,$7,$8)
+     on conflict (phone) do nothing
+     returning *`,
+    [input.id, input.phone, input.email ?? null, input.fullName, input.passwordHash, input.bankId, input.accountNumber, input.role ?? 'user'],
+  );
+  if (res.rowCount) return { user: res.rows[0], created: true };
+  const existing = await findUserByPhone(pool, input.phone);
+  if (!existing) throw new Error('failed to insert user');
+  return { user: existing, created: false };
+}
+
+export async function createSession(pool: Pool, token: string, userId: string, expiresAt: Date): Promise<void> {
+  await pool.query('insert into sessions (token, user_id, expires_at) values ($1,$2,$3)', [token, userId, expiresAt]);
+}
+
+export async function getSessionUser(pool: Pool, token: string): Promise<UserRow | null> {
+  const res = await pool.query<UserRow>(
+    `select u.* from sessions s join users u on u.id = s.user_id
+     where s.token = $1 and s.expires_at > now()`,
+    [token],
+  );
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function deleteSession(pool: Pool, token: string): Promise<void> {
+  await pool.query('delete from sessions where token = $1', [token]);
+}
+
+export async function listBeneficiaries(pool: Pool, userId: string): Promise<BeneficiaryRow[]> {
+  const res = await pool.query<BeneficiaryRow>('select * from beneficiaries where user_id = $1 order by created_at asc', [userId]);
+  return res.rows;
+}
+
+export async function findBeneficiary(pool: Pool, userId: string, id: string): Promise<BeneficiaryRow | null> {
+  const res = await pool.query<BeneficiaryRow>('select * from beneficiaries where user_id = $1 and id = $2', [userId, id]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function upsertBeneficiary(pool: Pool, input: { id: string; userId: string; name: string; phone: string | null; bankId: string; accountNumber: string }): Promise<BeneficiaryRow> {
+  const res = await pool.query<BeneficiaryRow>(
+    `insert into beneficiaries (id, user_id, name, phone, bank_id, account_number)
+     values ($1,$2,$3,$4,$5,$6)
+     on conflict (user_id, account_number) do update set name = excluded.name, phone = coalesce(excluded.phone, beneficiaries.phone)
+     returning *`,
+    [input.id, input.userId, input.name, input.phone, input.bankId, input.accountNumber],
+  );
+  return res.rows[0];
+}
+
+export async function deleteBeneficiary(pool: Pool, userId: string, id: string): Promise<boolean> {
+  const res = await pool.query('delete from beneficiaries where user_id = $1 and id = $2', [userId, id]);
+  return (res.rowCount ?? 0) > 0;
+}
+
+export async function recentRecipients(pool: Pool, accountNumber: string, since: Date): Promise<RecentRecipient[]> {
+  const res = await pool.query(
+    `select to_account, to_name, id, created_at from transfers
+     where from_account = $1 and created_at >= $2 and status in ('settled','pending')
+     order by created_at desc`,
+    [accountNumber, since],
+  );
+  return res.rows.map((r) => ({ accountNumber: r.to_account, name: r.to_name, transferId: r.id, createdAt: new Date(r.created_at).toISOString() }));
+}
+
+export interface InsertTransferInput {
+  id: string;
+  reference: string;
+  userId: string;
+  idempotencyKey: string | null;
+  fromBank: string;
+  fromAccount: string;
+  fromName: string;
+  toBank: string;
+  toAccount: string;
+  toName: string;
+  toPhone: string | null;
+  amountMinor: number;
+  currency: string;
+  note: string | null;
+  status: 'pending' | 'settled' | 'refused' | 'failed';
+}
+
+export async function insertTransfer(pool: Pool, input: InsertTransferInput): Promise<TransferRow> {
+  const res = await pool.query<TransferRow>(
+    `insert into transfers (id, reference, user_id, idempotency_key, from_bank, from_account, from_name, to_bank, to_account, to_name, to_phone, amount_minor, currency, note, status)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+     returning *`,
+    [
+      input.id,
+      input.reference,
+      input.userId,
+      input.idempotencyKey,
+      input.fromBank,
+      input.fromAccount,
+      input.fromName,
+      input.toBank,
+      input.toAccount,
+      input.toName,
+      input.toPhone,
+      input.amountMinor,
+      input.currency,
+      input.note,
+      input.status,
+    ],
+  );
+  return res.rows[0];
+}
+
+export async function findTransferByIdempotencyKey(pool: Pool, userId: string, key: string): Promise<TransferRow | null> {
+  const res = await pool.query<TransferRow>('select * from transfers where user_id = $1 and idempotency_key = $2', [userId, key]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function findTransferById(pool: Pool, id: string): Promise<TransferRow | null> {
+  const res = await pool.query<TransferRow>('select * from transfers where id = $1', [id]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function settleTransfer(
+  pool: Pool,
+  id: string,
+  data: { ipnSettlementId: string; latencyMs: number },
+): Promise<TransferRow> {
+  const res = await pool.query<TransferRow>(
+    `update transfers set status = 'settled', ipn_settlement_id = $2, latency_ms = $3, settled_at = now()
+     where id = $1 returning *`,
+    [id, data.ipnSettlementId, data.latencyMs],
+  );
+  return res.rows[0];
+}
+
+export async function failTransfer(pool: Pool, id: string, data: { code: string; reason: string; latencyMs?: number }): Promise<TransferRow> {
+  const res = await pool.query<TransferRow>(
+    `update transfers set status = 'failed', failure_code = $2, failure_reason = $3, latency_ms = $4 where id = $1 returning *`,
+    [id, data.code, data.reason, data.latencyMs ?? null],
+  );
+  return res.rows[0];
+}
+
+export async function markTransferRefused(pool: Pool, id: string, data: { code: string; reason: string }): Promise<TransferRow> {
+  const res = await pool.query<TransferRow>(
+    `update transfers set status = 'refused', failure_code = $2, failure_reason = $3 where id = $1 returning *`,
+    [id, data.code, data.reason],
+  );
+  return res.rows[0];
+}
+
+export async function listTransfersForAccount(pool: Pool, accountNumber: string, limit = 50): Promise<TransferRow[]> {
+  const res = await pool.query<TransferRow>(
+    `select * from transfers where from_account = $1 or to_account = $1 order by created_at desc limit $2`,
+    [accountNumber, limit],
+  );
+  return res.rows;
+}
+
+export async function insertAlert(
+  pool: Pool,
+  input: {
+    id: string;
+    accountNumber: string;
+    userId: string;
+    rule: string;
+    distinctRecipients: number;
+    windowSeconds: number;
+    transferId: string;
+    detail: Record<string, unknown>;
+  },
+): Promise<AlertRow> {
+  const res = await pool.query<AlertRow>(
+    `insert into fraud_alerts (id, account_number, user_id, rule, distinct_recipients, window_seconds, transfer_id, detail)
+     values ($1,$2,$3,$4,$5,$6,$7,$8) returning *`,
+    [input.id, input.accountNumber, input.userId, input.rule, input.distinctRecipients, input.windowSeconds, input.transferId, JSON.stringify(input.detail)],
+  );
+  return res.rows[0];
+}
+
+export async function flagAccount(pool: Pool, accountNumber: string, alertId: string, reason: string): Promise<void> {
+  await pool.query(
+    `insert into account_flags (account_number, alert_id, reason)
+     values ($1,$2,$3)
+     on conflict (account_number) do update set alert_id = excluded.alert_id, reason = excluded.reason, flagged_at = now(), released_at = null`,
+    [accountNumber, alertId, reason],
+  );
+}
+
+export async function getActiveFlag(pool: Pool, accountNumber: string): Promise<{ account_number: string; alert_id: string | null; reason: string | null; flagged_at: Date } | null> {
+  const res = await pool.query('select account_number, alert_id, reason, flagged_at from account_flags where account_number = $1 and released_at is null', [accountNumber]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function listAlertsForAccount(pool: Pool, accountNumber: string): Promise<AlertRow[]> {
+  const res = await pool.query<AlertRow>('select * from fraud_alerts where account_number = $1 order by created_at desc limit 50', [accountNumber]);
+  return res.rows;
+}
+
+export async function findAlert(pool: Pool, id: string): Promise<AlertRow | null> {
+  const res = await pool.query<AlertRow>('select * from fraud_alerts where id = $1', [id]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function releaseAlert(pool: Pool, id: string): Promise<AlertRow | null> {
+  const res = await pool.query<AlertRow>(`update fraud_alerts set status = 'released', released_at = now() where id = $1 returning *`, [id]);
+  return res.rowCount ? res.rows[0] : null;
+}
+
+export async function releaseFlag(pool: Pool, accountNumber: string): Promise<void> {
+  await pool.query('update account_flags set released_at = now() where account_number = $1 and released_at is null', [accountNumber]);
+}
+
+export async function clearSeedState(pool: Pool, accountNumbers: string[]): Promise<void> {
+  await pool.query('update account_flags set released_at = now() where account_number = any($1::text[]) and released_at is null', [accountNumbers]);
+  await pool.query(`update fraud_alerts set status = 'released', released_at = now() where account_number = any($1::text[]) and status = 'open'`, [accountNumbers]);
+  await pool.query(`delete from transfers where (from_account = any($1::text[]) or to_account = any($1::text[])) and created_at > now() - interval '1 day'`, [
+    accountNumbers,
+  ]);
+}
+
+/** Serialises transfer attempts per account so two parallel requests cannot both pass the fraud check. */
+export async function withAccountLock<T>(pool: Pool, accountNumber: string, fn: () => Promise<T>): Promise<T> {
+  const client: PoolClient = await pool.connect();
+  try {
+    await client.query('select pg_advisory_lock(hashtext($1))', [`transec:${accountNumber}`]);
+    return await fn();
+  } finally {
+    try {
+      await client.query('select pg_advisory_unlock(hashtext($1))', [`transec:${accountNumber}`]);
+    } finally {
+      client.release();
+    }
+  }
+}
+
+export interface AuditRow {
+  id: string;
+  ts: Date;
+  actor_user_id: string | null;
+  actor_phone: string | null;
+  actor_role: string;
+  action: string;
+  subject: string | null;
+  outcome: string;
+  detail: Record<string, unknown>;
+  ip: string | null;
+}
+
+export async function listAllUsers(pool: Pool): Promise<UserRow[]> {
+  const res = await pool.query<UserRow>(`select * from users order by created_at asc`);
+  return res.rows;
+}
+
+export async function softDeleteUser(pool: Pool, id: string): Promise<void> {
+  await pool.query(`update users set deleted_at = now(), status = 'closed' where id = $1`, [id]);
+  await pool.query(`delete from sessions where user_id = $1`, [id]);
+}
+
+export async function setUserStatus(pool: Pool, id: string, status: string): Promise<UserRow | null> {
+  const res = await pool.query<UserRow>(`update users set status = $2 where id = $1 returning *`, [id, status]);
+  if (status !== 'active') await pool.query(`delete from sessions where user_id = $1`, [id]);
+  return res.rows[0] ?? null;
+}
+
+export async function touchLastLogin(pool: Pool, id: string): Promise<void> {
+  await pool.query(`update users set last_login_at = now() where id = $1`, [id]);
+}
+
+export async function listAllTransfers(
+  pool: Pool,
+  options: { status?: string; search?: string; limit: number; offset: number },
+): Promise<{ rows: TransferRow[]; total: number }> {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (options.status) {
+    params.push(options.status);
+    where.push(`status = $${params.length}`);
+  }
+  if (options.search) {
+    params.push(`%${options.search}%`);
+    where.push(
+      `(reference ilike $${params.length} or from_account ilike $${params.length} or to_account ilike $${params.length} or from_name ilike $${params.length} or to_name ilike $${params.length})`,
+    );
+  }
+  const clause = where.length ? `where ${where.join(' and ')}` : '';
+  const totalRes = await pool.query<{ count: string }>(`select count(*)::text as count from transfers ${clause}`, params);
+  params.push(options.limit, options.offset);
+  const rows = await pool.query<TransferRow>(
+    `select * from transfers ${clause} order by created_at desc limit $${params.length - 1} offset $${params.length}`,
+    params,
+  );
+  return { rows: rows.rows, total: Number(totalRes.rows[0]?.count ?? 0) };
+}
+
+export async function listAudit(
+  pool: Pool,
+  options: { action?: string; search?: string; limit: number; offset: number },
+): Promise<{ rows: AuditRow[]; total: number }> {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (options.action) {
+    params.push(options.action);
+    where.push(`action = $${params.length}`);
+  }
+  if (options.search) {
+    params.push(`%${options.search}%`);
+    where.push(`(subject ilike $${params.length} or actor_phone ilike $${params.length} or action ilike $${params.length})`);
+  }
+  const clause = where.length ? `where ${where.join(' and ')}` : '';
+  const totalRes = await pool.query<{ count: string }>(`select count(*)::text as count from audit_log ${clause}`, params);
+  params.push(options.limit, options.offset);
+  const rows = await pool.query<AuditRow>(
+    `select * from audit_log ${clause} order by ts desc limit $${params.length - 1} offset $${params.length}`,
+    params,
+  );
+  return { rows: rows.rows, total: Number(totalRes.rows[0]?.count ?? 0) };
+}
+
+
+export async function findUserByEmail(pool: Pool, email: string): Promise<UserRow | null> {
+  const res = await pool.query<UserRow>(`select * from users where lower(email) = lower($1) limit 1`, [email]);
+  return res.rows[0] ?? null;
+}
+
+export async function markEmailVerified(pool: Pool, id: string): Promise<void> {
+  await pool.query(`update users set email_verified = true, email_verified_at = now() where id = $1`, [id]);
+}
+
+// ------------------------------------------------------------------ login lockout
+
+export async function recordLoginAttempt(pool: Pool, input: { phone: string | null; ip: string | null; outcome: string }): Promise<void> {
+  await pool.query(`insert into login_attempts (id, phone, ip, outcome) values ($1, $2, $3, $4)`, [
+    `lat_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`,
+    input.phone,
+    input.ip,
+    input.outcome,
+  ]);
+}
+
+export async function countRecentFailures(pool: Pool, by: { phone?: string | null; ip?: string | null }, since: Date): Promise<number> {
+  if (by.phone) {
+    const { rows } = await pool.query<{ count: string }>(
+      `select count(*)::text as count from login_attempts where phone = $1 and outcome = 'failed' and created_at >= $2`,
+      [by.phone, since],
+    );
+    return Number(rows[0]?.count ?? 0);
+  }
+  const { rows } = await pool.query<{ count: string }>(
+    `select count(*)::text as count from login_attempts where ip = $1 and outcome = 'failed' and created_at >= $2`,
+    [by.ip, since],
+  );
+  return Number(rows[0]?.count ?? 0);
+}
+
+export async function lockUser(pool: Pool, id: string, until: Date, failures: number): Promise<void> {
+  await pool.query(`update users set failed_logins = $2, last_failed_login_at = now(), locked_until = $3 where id = $1`, [id, failures, until]);
+}
+
+export async function noteFailedLogin(pool: Pool, id: string, failures: number): Promise<void> {
+  await pool.query(`update users set failed_logins = $2, last_failed_login_at = now() where id = $1`, [id, failures]);
+}
+
+export async function clearLoginFailures(pool: Pool, id: string): Promise<void> {
+  await pool.query(`update users set failed_logins = 0, locked_until = null where id = $1 and (failed_logins <> 0 or locked_until is not null)`, [id]);
+}
+
+// ------------------------------------------------------------------ sessions
+
+export async function createSessionWithDevice(
+  pool: Pool,
+  input: { token: string; userId: string; expiresAt: Date; userAgent: string | null; ip: string | null },
+): Promise<void> {
+  await pool.query(
+    `insert into sessions (token, user_id, expires_at, user_agent, ip, last_seen_at) values ($1,$2,$3,$4,$5, now())`,
+    [input.token, input.userId, input.expiresAt, input.userAgent, input.ip],
+  );
+}
+
+export interface SessionRow {
+  token: string;
+  created_at: Date;
+  expires_at: Date;
+  user_agent: string | null;
+  ip: string | null;
+  last_seen_at: Date | null;
+}
+
+export async function listSessions(pool: Pool, userId: string): Promise<SessionRow[]> {
+  const { rows } = await pool.query<SessionRow>(
+    `select token, created_at, expires_at, user_agent, ip, last_seen_at
+       from sessions where user_id = $1 and expires_at > now()
+      order by coalesce(last_seen_at, created_at) desc`,
+    [userId],
+  );
+  return rows;
+}
+
+export async function touchSession(pool: Pool, token: string): Promise<void> {
+  await pool.query(`update sessions set last_seen_at = now() where token = $1 and (last_seen_at is null or last_seen_at < now() - interval '60 seconds')`, [token]);
+}
+
+export async function deleteSessionByToken(pool: Pool, userId: string, token: string): Promise<boolean> {
+  const result = await pool.query(`delete from sessions where token = $1 and user_id = $2`, [token, userId]);
+  return (result.rowCount ?? 0) > 0;
+}
+
+export async function deleteOtherSessions(pool: Pool, userId: string, keepToken: string): Promise<number> {
+  const result = await pool.query(`delete from sessions where user_id = $1 and token <> $2`, [userId, keepToken]);
+  return result.rowCount ?? 0;
+}
+
+export async function setTransferLimit(pool: Pool, userId: string, limitMinor: number | null): Promise<void> {
+  await pool.query(`update users set transfer_limit_minor = $2 where id = $1`, [userId, limitMinor]);
+}
+
+export async function insertReconciliationRun(pool: Pool, input: { id: string; day: string; ranBy: string; ranByPhone: string; balances: boolean; report: unknown }): Promise<void> {
+  await pool.query(
+    `insert into reconciliation_runs (id, day, ran_by, ran_by_phone, balances, report) values ($1,$2,$3,$4,$5,$6)`,
+    [input.id, input.day, input.ranBy, input.ranByPhone, input.balances, JSON.stringify(input.report)],
+  );
+}
+
+export async function listReconciliationRuns(pool: Pool, limit = 30) {
+  const { rows } = await pool.query(
+    `select id, day, ran_at, ran_by_phone, balances, report from reconciliation_runs order by ran_at desc limit $1`,
+    [limit],
+  );
+  return rows;
+}

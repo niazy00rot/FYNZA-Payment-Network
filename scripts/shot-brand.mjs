@@ -1,0 +1,20 @@
+import puppeteer from 'puppeteer-core';
+import { readFileSync } from 'node:fs';
+const pw = readFileSync('/tmp/admin.pw.keep', 'utf8').trim();
+const BASE = 'http://transec.test';
+const login = await fetch('http://100.29.47.11/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone: '01000000001', password: pw }) });
+const session = await login.json();
+const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new',
+  args: ['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP transec.test 100.29.47.11'] });
+const page = await browser.newPage();
+await page.setViewport({ width: 1280, height: 800 });
+await page.goto(`${BASE}/login`, { waitUntil: 'networkidle2' });
+await new Promise(r=>setTimeout(r,1200));
+await page.screenshot({ path: '/downloads/live2/fynza-01-login.png' });
+console.log('login shot', await page.title());
+await page.evaluate((t) => localStorage.setItem('transec.token', t), session.token);
+await page.goto(`${BASE}/admin/users`, { waitUntil: 'networkidle2' });
+await new Promise(r=>setTimeout(r,1600));
+await page.screenshot({ path: '/downloads/live2/fynza-02-admin.png' });
+console.log('admin shot', page.url());
+await browser.close();

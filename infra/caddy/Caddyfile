@@ -1,0 +1,14 @@
+# FYNZA in front of the internet: TLS terminates here, the app stays on the
+# compose network. Caddy gets and renews the certificate from Let's Encrypt by
+# itself (HTTP-01 on port 80), and sends plain HTTP to HTTPS.
+
+fynza.100.29.47.11.nip.io {
+	encode zstd gzip
+	reverse_proxy central:4000
+}
+
+# The old bare-IP link keeps working: it is not a name the certificate covers,
+# so it is answered over plain HTTP and sent to the real one.
+http://100.29.47.11 {
+	redir https://fynza.100.29.47.11.nip.io{uri} permanent
+}

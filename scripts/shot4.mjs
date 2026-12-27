@@ -1,0 +1,20 @@
+import puppeteer from 'puppeteer-core';
+const HOST = 'fynza.100.29.47.11.nip.io';
+const B = `https://${HOST}`;
+const login = async (phone, password) => (await fetch(`${B}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ phone, password }) })).json();
+const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new',
+  args: ['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors'] });
+const page = await browser.newPage();
+const D = { width: 1440, height: 900 }, M = { width: 390, height: 844, isMobile: true, deviceScaleFactor: 2 };
+const shot = async (name, vp, full = false) => { await page.setViewport(vp); await new Promise(r=>setTimeout(r,1500)); await page.screenshot({ path: `/downloads/live2/${name}.png`, fullPage: full }); console.log(name); };
+const u = await login('01032137407','demo1234');
+await page.goto(`${B}/login`, { waitUntil: 'networkidle2' });
+await page.evaluate((t) => localStorage.setItem('transec.token', t), u.token);
+await page.goto(`${B}/`, { waitUntil: 'networkidle2' });
+await new Promise(r=>setTimeout(r,2200));
+await shot('r4-home-desktop', D, true);
+await shot('r4-home-phone', M, true);
+await page.goto(`${B}/receive`, { waitUntil: 'networkidle2' });
+await shot('r4-receive-desktop', D, false);
+console.log('title', await page.title());
+await browser.close();

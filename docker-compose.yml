@@ -1,0 +1,126 @@
+# تشغيل TranSec بالكامل بأمر واحد:  docker compose up --build
+services:
+  postgres:
+    restart: unless-stopped
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: transec
+      POSTGRES_PASSWORD: transec
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U transec -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  bank-a:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/bank-a/index.ts"]
+    environment:
+      PORT: "4201"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_bank_a
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4201/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  bank-b:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/bank-b/index.ts"]
+    environment:
+      PORT: "4202"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_bank_b
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4202/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  ipn:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/ipn/index.ts"]
+    environment:
+      PORT: "4100"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_ipn
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      BANK_A_URL: http://bank-a:4201
+      BANK_B_URL: http://bank-b:4202
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bank-a:
+        condition: service_started
+      bank-b:
+        condition: service_started
+
+  central:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/central/index.ts"]
+    environment:
+      PORT: "4000"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_central
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+      BANK_A_URL: http://bank-a:4201
+      BANK_B_URL: http://bank-b:4202
+      IPN_URL: http://ipn:4100
+      SEED_DEMO: "true"
+      DEMO_MODE: "true"
+      ADMIN_PHONE: ${ADMIN_PHONE:-01000000001}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin#2026}
+      EMAIL_VERIFICATION_REQUIRED: ${EMAIL_VERIFICATION_REQUIRED:-false}
+      OTP_TRANSPORT: ${OTP_TRANSPORT:-smtp}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      OTP_PEPPER: ${OTP_PEPPER:-transec-otp}
+      FYNZA_BUCKET: ${FYNZA_BUCKET:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+    ports:
+      - "8080:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bank-a:
+        condition: service_healthy
+      bank-b:
+        condition: service_healthy
+      ipn:
+        condition: service_started
+
+  caddy:
+    restart: unless-stopped
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - central
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

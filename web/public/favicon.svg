@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="FYNZA mark">
+  <defs>
+    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#152a5e"/>
+      <stop offset="1" stop-color="#0E1B3D"/>
+    </linearGradient>
+    <linearGradient id="flow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5B3DF5"/>
+      <stop offset="1" stop-color="#19C29A"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#navy)"/>
+  <!-- F: two horizontal strokes and a stem, drawn as one path -->
+  <path d="M170 148h150v56H232v42h78v54h-78v92h-62V148z" fill="#FFFFFF"/>
+  <!-- flow: the money path leaving the F toward the network -->
+  <path d="M232 246h96" stroke="url(#flow)" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="352" cy="246" r="26" fill="url(#flow)"/>
+  <circle cx="398" cy="246" r="12" fill="#19C29A" opacity="0.85"/>
+</svg>

@@ -1,0 +1,12 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const login = async (p,w) => (await fetch(`${B}/api/auth/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone:p,password:w})})).json();
+const browser = await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const page = await browser.newPage();
+const D={width:1440,height:900};
+const shot=async(n,vp=D,full=false,w=1500)=>{await page.setViewport(vp);await new Promise(r=>setTimeout(r,w));await page.screenshot({path:`/downloads/live2/${n}.png`,fullPage:full});console.log(n);};
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await shot('r5-login');
+const c = await login('01032137407','Fynza#2026');
+await page.evaluate(t=>localStorage.setItem('transec.token',t), c.token);
+await page.goto(`${B}/`,{waitUntil:'networkidle2'}); await shot('r5-home',D,true,2200);
+await browser.close();
