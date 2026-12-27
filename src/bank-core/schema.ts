@@ -3,11 +3,15 @@ create table if not exists accounts (
   account_number   text primary key,
   holder_name      text not null,
   phone            text not null unique,
-  balance_minor    bigint not null check (balance_minor >= 0),
   currency         text not null default 'EGP',
   status           text not null default 'active',
   created_at       timestamptz not null default now()
 );
+
+-- Balances are never stored: an account's balance is always the sum of its
+-- ledger entries (credits and debit reversals positive, debits negative).
+-- This drops the column on databases created before the change.
+alter table accounts drop column if exists balance_minor;
 
 create table if not exists ledger (
   id                  bigserial primary key,

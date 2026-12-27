@@ -1,5 +1,5 @@
 /**
- * Runs the real stack (Postgres + 4 services + built SPA) and drives the new UI
+ * Runs the real stack (Postgres + 7 services + built SPA) and drives the new UI
  * in Chrome: login, cross-bank transfer, fraud refusal, history, beneficiaries.
  */
 import { mkdirSync, rmSync } from 'node:fs';
@@ -56,17 +56,21 @@ async function main() {
   const pg = new EmbeddedPostgres({ databaseDir: DATA_DIR, user: 'transec', password: 'transec', port: PG_PORT, persistent: false });
   await pg.initialise();
   await pg.start();
-  for (const name of ['central', 'bank_a', 'bank_b', 'ipn']) await pg.createDatabase(`e2e_${name}`);
+  for (const name of ['central', 'bank_a', 'bank_b', 'bank_c', 'bank_d', 'bank_e', 'ipn']) await pg.createDatabase(`e2e_${name}`);
   const base = `postgres://transec:transec@127.0.0.1:${PG_PORT}`;
   const key = 'e2e-key';
   const bankA = await startBank('bank-a', { port: 0, databaseUrl: `${base}/e2e_bank_a`, internalKey: key });
   const bankB = await startBank('bank-b', { port: 0, databaseUrl: `${base}/e2e_bank_b`, internalKey: key });
-  const ipn = await startIpn({ port: 0, databaseUrl: `${base}/e2e_ipn`, internalKey: key, bankUrls: { 'bank-a': bankA.url, 'bank-b': bankB.url } });
+  const bankC = await startBank('bank-c', { port: 0, databaseUrl: `${base}/e2e_bank_c`, internalKey: key });
+  const bankD = await startBank('bank-d', { port: 0, databaseUrl: `${base}/e2e_bank_d`, internalKey: key });
+  const bankE = await startBank('bank-e', { port: 0, databaseUrl: `${base}/e2e_bank_e`, internalKey: key });
+  const bankUrls = { 'bank-a': bankA.url, 'bank-b': bankB.url, 'bank-c': bankC.url, 'bank-d': bankD.url, 'bank-e': bankE.url };
+  const ipn = await startIpn({ port: 0, databaseUrl: `${base}/e2e_ipn`, internalKey: key, bankUrls });
   const central = await startCentral({
     port: 0,
     databaseUrl: `${base}/e2e_central`,
     internalKey: key,
-    bankUrls: { 'bank-a': bankA.url, 'bank-b': bankB.url },
+    bankUrls,
     ipnUrl: ipn.url,
     seed: true,
     webDist: 'web/dist',
@@ -179,6 +183,9 @@ async function main() {
   await ipn.close();
   await bankA.close();
   await bankB.close();
+  await bankC.close();
+  await bankD.close();
+  await bankE.close();
   await pg.stop();
   rmSync(DATA_DIR, { recursive: true, force: true });
   console.log(errors.length ? `BROWSER ERRORS:\n${errors.join('\n')}` : 'no browser errors');

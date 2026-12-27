@@ -23,21 +23,21 @@ A full Arabic description of the project, the demo scenario and the simulation l
 |---|---|
 | `src/central/` | **Central server** (port 4000). The only service the app talks to. Owns users, sessions, login lockout, beneficiaries, transfers, the daily limit, the confirmation codes, the audit log, the email receipts, the identity check, the admin API, and the SSE stream that pushes balance changes to the browser. Also serves the built front end. |
 | `src/central/fraud/` | The fraud decision: `engine.ts` holds the one rule, `wiring.ts` is the only place it is constructed. |
-| `src/bank-a/`, `src/bank-b/` | **The two banks** (ports 4201 and 4202). Each is a separate service with its own database, its own customers, accounts and balances. Nile Bank is A, Horizon Bank is B. They share code through `bank-core` but no data. |
+| `src/bank-a/`, `src/bank-b/`, `src/bank-c/`, `src/bank-d/`, `src/bank-e/` | **The five banks** (ports 4201–4205). Each is a separate service with its own database, its own customers, accounts and balances. Nile Bank is A, Horizon Bank is B, Delta Bank is C, Pyramid Bank is D, Sahara Bank is E. They share code through `bank-core` but no data. |
 | `src/bank-core/` | Shared bank implementation: schema, repository (balances, debit, credit, day reconciliation), HTTP routes, the internal-key guard. |
 | `src/ipn/` | **The network switch** (port 4100). Holds the phone-to-bank directory, receives a transfer, debits the sender's bank, credits the receiver's bank, and reverses the debit if the credit fails. Writes the settlement record. |
 | `src/shared/` | Cross-service helpers: money in minor units, database pool, HTTP error shape, ids, logger, config (every environment variable is read here or in the service that owns it). |
 | `web/` | **Customer app and admin console**. React 19, Vite, React Router, Tailwind v4. All HTTP calls live in `web/src/api.js`; screens in `web/src/pages/`; the shared shell, money-path animation and UI primitives in `web/src/components/`. `web/src/styles.css` holds the design tokens (colour, spacing, type scale, motion) that every screen uses. |
-| `tests/` | **Acceptance tests**: 27 tests that run against a real PostgreSQL and real HTTP, covering transfers, fraud, limits, lockout, sessions, reconciliation and email. |
+| `tests/` | **Acceptance tests**: 37 tests that run against a real PostgreSQL and real HTTP, covering transfers, fraud, limits, lockout, sessions, reconciliation and email. |
 | `scripts/` | One-command local run (`dev-up.mjs`), database creation, an end-to-end browser script, and the Puppeteer screenshot scripts used to capture the live screens. |
 | `infra/aws/` | **AWS provisioning and deployment** (Python, boto3): `provision.py` creates the cloud structure, `deploy.py` ships the app, `security_tests.py` proves the boundaries hold, `teardown_old.py` removes a retired stack. See section 7. |
-| `infra/postgres/init/` | SQL that creates the four databases on first start of the Postgres container. |
+| `infra/postgres/init/` | SQL that creates the six databases on first start of the Postgres container. |
 | `docs/schema/` | **The SQL schema of the running system**, one file per database, dumped from the live instance with `pg_dump --schema-only`. |
-| `docs/ARCHITECTURE.md` | How the five parts fit together, the transfer sequence, and the failure paths. |
+| `docs/ARCHITECTURE.md` | How the eight parts fit together, the transfer sequence, and the failure paths. |
 | `docs/API.md` | The HTTP surface: every endpoint, request, response and error code. |
 | `docs/REPORT-PLAN.md` | The structure the written report follows. |
 | `docs/demo-script-ar.md` | The spoken demo script (Arabic). |
-| `Dockerfile`, `docker-compose.yml` | Build and run all five services with one command. |
+| `Dockerfile`, `docker-compose.yml` | Build and run the whole stack with one command. |
 | `.env.example` | Every environment variable with a working local default. |
 
 Nothing in this archive needs a secret to read it. There is no `.env`, no key, no credential and no
@@ -56,7 +56,7 @@ Requirements: **Node.js 20 or newer** (tested on 22). Docker is optional, for op
 docker compose up --build
 ```
 
-Then open **http://localhost:4000**. Postgres, both banks, the switch and the central server all
+Then open **http://localhost:4000**. Postgres, all five banks, the switch and the central server all
 start; the front end is served by the central server.
 
 ### B. One command, without Docker (embedded PostgreSQL)
@@ -66,8 +66,8 @@ npm install
 npm run demo
 ```
 
-This starts a local PostgreSQL (downloaded once into `.data/`), creates the four databases, builds
-the front end, and starts the four services. Open **http://localhost:4000**.
+This starts a local PostgreSQL (downloaded once into `.data/`), creates the six databases, builds
+the front end, and starts the seven services. Open **http://localhost:4000**.
 
 ### C. Against a PostgreSQL you already run
 
@@ -93,7 +93,7 @@ The front end runs on **http://localhost:5173** through Vite; the services behav
 npm test
 ```
 
-27 tests, 27 pass, 0 fail, about 11 seconds. They start their own PostgreSQL, start the four
+37 tests, 37 pass, 0 fail, about 15 seconds. They start their own PostgreSQL, start the seven
 services over HTTP, and drive them like a client would, so they check the system and not a mock of
 it.
 
@@ -101,21 +101,35 @@ it.
 
 ## 3. Demo accounts
 
-All demo passwords are `demo1234`. They are seeded only when `SEED_DEMO` is not `false`.
+All demo passwords are `Fynza#2026`. They are seeded only when `SEED_DEMO` is not `false`.
+Three accounts per bank. Each starts with a 500 EGP opening grant from the FYNZA treasury,
+then the seeded transfers below move money between them, so the balances differ — every
+balance is the sum of that account's ledger, never a stored number.
 
-| Name | Phone | Bank | Balance (EGP) |
+| Name | Phone | Bank | Balance after seeding (EGP) |
 |---|---|---|---|
-| Abdallah Nasser | 01000000000 | Nile Bank | 12,450.75 |
-| Ahmed Samir | 01233445566 | Nile Bank | 3,200.00 |
-| Mariam Adel | 01144556677 | Nile Bank | 8,900.00 |
-| Sara Mahmoud | 01122334455 | Horizon Bank | 6,780.50 |
-| Nour Hassan | 01555667788 | Horizon Bank | 4,150.25 |
-| Karim Fouad | 01099887766 | Horizon Bank | 21,300.00 |
-| Hadir Mostafa | 01277889900 | Horizon Bank | 1,250.00 |
+| Abdallah Nasser | 01000000000 | Nile Bank | 410.00 |
+| Ahmed Samir | 01233445566 | Nile Bank | 515.00 |
+| Mariam Adel | 01144556677 | Nile Bank | 615.00 |
+| Sara Mahmoud | 01122334455 | Horizon Bank | 475.00 |
+| Nour Hassan | 01555667788 | Horizon Bank | 675.00 |
+| Karim Fouad | 01099887766 | Horizon Bank | 485.00 |
+| Tarek Mahmoud | 01033445566 | Delta Bank | 440.00 |
+| Salma Ibrahim | 01155667788 | Delta Bank | 440.00 |
+| Mostafa Adel | 01566778899 | Delta Bank | 450.00 |
+| Hana Youssef | 01044556677 | Pyramid Bank | 525.00 |
+| Omar Sherif | 01255667788 | Pyramid Bank | 485.00 |
+| Laila Ahmed | 01177889900 | Pyramid Bank | 490.00 |
+| Ziad Hassan | 01055667788 | Sahara Bank | 525.00 |
+| Farida Ali | 01577889900 | Sahara Bank | 535.00 |
+| Khaled Mahmoud | 01266778899 | Sahara Bank | 435.00 |
 
-An admin console account is created at startup from `ADMIN_PHONE` and `ADMIN_PASSWORD`. It is not
-one of the demo accounts and has no default in a real deployment: the compose file's fallback is a
-local development convenience only.
+A new account opened from the app starts with a **1,000 EGP welcome bonus**, granted from
+the same treasury as a real transaction (debit the treasury, credit the new account).
+
+Exactly one admin console account exists, created at startup from `ADMIN_PHONE` and
+`ADMIN_PASSWORD`. It is not one of the demo accounts and has no default in a real deployment:
+the compose file's fallback is a local development convenience only.
 
 ---
 
@@ -126,6 +140,9 @@ Each of these is a real behaviour with a test behind it.
 | Behaviour | Where |
 |---|---|
 | **Instant cross-bank transfer** with idempotency key, per-transfer reference, settlement time in milliseconds, and live balance push over SSE | `src/central/service.ts`, `src/ipn/service.ts`, `src/central/events.ts` |
+| **Sign-in by phone or email**: one identifier, either the mobile number or the email address on the account; lockout counts per account whichever was typed | `src/central/app.ts`, `web/src/pages/Login.jsx` |
+| **Balances are computed from the ledger, never stored**: a balance is the sum of an account's ledger entries; the treasury account (`900000000001`, Nile Bank) funds every opening grant as a real debit + credit pair | `src/bank-core/repo.ts` (`getBalanceMinor`), `src/central/accounts.ts` (`grantFromTreasury`), `src/central/seed.ts` |
+| **Welcome bonus**: a self-registered account starts with 1,000 EGP from the treasury, recorded as a settled transfer so it shows in History | `src/central/accounts.ts`, `src/shared/config.ts` (`SIGNUP_BONUS_MINOR`) |
 | **One fraud rule**: more than one distinct recipient inside 300 seconds means the transfer is refused, the account is flagged, and an alert is raised. Swappable: implement `FraudEngine` and return it from `createFraudEngine` | `src/central/fraud/engine.ts`, `src/central/fraud/wiring.ts` |
 | **Refused transfers are audited**, including a transfer to a phone number that has no account (`TRANSFER_REFUSED`, reason `RECIPIENT_NOT_FOUND`, with the account and the number tried) | `src/central/audit.ts`, `src/central/service.ts` |
 | **Login lockout**: 5 wrong passwords in 300 seconds locks the account for 15 minutes, and 30 failures from one source blocks that source | `src/central/auth.ts`, `src/shared/config.ts` |
@@ -154,7 +171,7 @@ deployment sets its own values in `/opt/transec/transec/.env` on the server.
 |---|---|---|
 | `PORT` | 4000 | Central server, and the front end it serves |
 | `IPN_PORT` | 4100 | The network switch |
-| `BANK_A_PORT`, `BANK_B_PORT` | 4201, 4202 | The two banks |
+| `BANK_A_PORT`, `BANK_B_PORT`, `BANK_C_PORT`, `BANK_D_PORT`, `BANK_E_PORT` | 4201–4205 | The five banks |
 | `WEB_PORT` | 5173 | Vite dev server |
 
 **Databases and internal auth**
@@ -162,12 +179,12 @@ deployment sets its own values in `/opt/transec/transec/.env` on the server.
 | Variable | Default | Meaning |
 |---|---|---|
 | `DATABASE_URL_CENTRAL` | local | Central database |
-| `DATABASE_URL_BANK_A`, `DATABASE_URL_BANK_B` | local | Each bank's own database |
+| `DATABASE_URL_BANK_A`, `DATABASE_URL_BANK_B`, `DATABASE_URL_BANK_C`, `DATABASE_URL_BANK_D`, `DATABASE_URL_BANK_E` | local | Each bank's own database |
 | `DATABASE_URL_IPN` | local | The switch's database |
 | `DATABASE_URL` | — | Set by compose per container; the single URL a service actually uses |
-| `ADMIN_DATABASE_URL` | — | Used only by `npm run db:create` to create the four databases |
+| `ADMIN_DATABASE_URL` | — | Used only by `npm run db:create` to create the six databases |
 | `INTERNAL_API_KEY` | `dev-internal-key` | The shared key for service-to-service calls (`x-internal-key`). Must be changed for any real run |
-| `BANK_A_URL`, `BANK_B_URL`, `IPN_URL` | compose-internal | Where the central server and the switch find the other services |
+| `BANK_A_URL`, `BANK_B_URL`, `BANK_C_URL`, `BANK_D_URL`, `BANK_E_URL`, `IPN_URL` | compose-internal | Where the central server and the switch find the other services |
 
 **Fraud, login and limits**
 
@@ -213,13 +230,13 @@ AWS credentials for the deploy scripts are read from the environment (`AWS_ACCES
 
 ## 6. Database schema
 
-Four databases, one per service, and no service reads another's. The schema files in
+Six databases, one per service, and no service reads another's. The schema files in
 `docs/schema/` were dumped from the running system with `pg_dump --schema-only`, so they are the
 real current schema, including everything added after the first version:
 
 - `docs/schema/transec_central.sql` — users, sessions, beneficiaries, transfers, alerts, audit log,
   one-time codes, login attempts, daily usage, limits, reconciliation runs
-- `docs/schema/transec_bank_a.sql`, `transec_bank_b.sql` — customers, accounts, ledger entries
+- `docs/schema/transec_bank_a.sql`, `transec_bank_b.sql`, `transec_bank_c.sql`, `transec_bank_d.sql`, `transec_bank_e.sql` — customers, accounts, ledger entries
 - `docs/schema/transec_ipn.sql` — the directory, transfer messages, settlement records
 
 At startup each service also applies its own schema module (`src/*/schema.ts`), which is what keeps
@@ -253,7 +270,7 @@ password) lives in `/opt/transec/transec/.env`, mode 600, created on the instanc
 archive and not in the repository.
 
 Running cost of the live deployment is about **$15.8 per month** (t3.small, one Elastic IP, 8 GB
-gp3), which is the smallest shape that runs the five services comfortably.
+gp3), which is the smallest shape that runs the eight services comfortably.
 
 To rebuild the cloud structure from scratch:
 
@@ -284,17 +301,20 @@ account with a valid session, and the admin API still answers 403.
 ## 8. Limits of the simulation
 
 The money is simulated completely. The banks and the switch are Express services, not banking
-systems. Authentication is a phone number, a password and a session token: enough for a
-demonstration, not for production. Settlement is immediate and local, with no clearing house and no
-T+1 cycle. The messages between services are HTTP JSON, named after ISO 20022 messages in the code
-but not encoded as them. The fraud decision is one deterministic rule, not a trained model, and the
-only machine learning in the system is Amazon Rekognition reading an identity document.
+systems. Authentication is a phone number or an email address, a password and a session token:
+enough for a demonstration, not for production. Settlement is immediate and local, with no
+clearing house and no T+1 cycle. The messages between services are HTTP JSON, named after ISO
+20022 messages in the code but not encoded as them. The fraud decision is one deterministic rule,
+not a trained model, and the only machine learning in the system is Amazon Rekognition reading an
+identity document. Balances are never stored in a column: a balance is always the sum of an
+account's ledger entries, and the only money the system issues comes from the FYNZA treasury
+account, funded once with an opening credit.
 
 ---
 
 ## 9. Where to read more
 
-- `docs/ARCHITECTURE.md` — the five parts, the transfer sequence, the failure and reversal paths.
+- `docs/ARCHITECTURE.md` — the eight parts, the transfer sequence, the failure and reversal paths.
 - `docs/API.md` — the full HTTP surface with every error code.
 - `README.ar.md` — the project in Arabic: components, demo scenario, project structure, limits.
 - `docs/demo-script-ar.md` — the demo script.

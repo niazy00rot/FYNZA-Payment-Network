@@ -52,6 +52,57 @@ services:
       timeout: 4s
       retries: 20
 
+  bank-c:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/bank-c/index.ts"]
+    environment:
+      PORT: "4203"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_bank_c
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4203/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  bank-d:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/bank-d/index.ts"]
+    environment:
+      PORT: "4204"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_bank_d
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4204/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  bank-e:
+    restart: unless-stopped
+    image: transec:latest
+    command: ["node", "node_modules/tsx/dist/cli.mjs", "src/bank-e/index.ts"]
+    environment:
+      PORT: "4205"
+      DATABASE_URL: postgres://transec:transec@postgres:5432/transec_bank_e
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4205/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
   ipn:
     restart: unless-stopped
     image: transec:latest
@@ -62,12 +113,21 @@ services:
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
       BANK_A_URL: http://bank-a:4201
       BANK_B_URL: http://bank-b:4202
+      BANK_C_URL: http://bank-c:4203
+      BANK_D_URL: http://bank-d:4204
+      BANK_E_URL: http://bank-e:4205
     depends_on:
       postgres:
         condition: service_healthy
       bank-a:
         condition: service_started
       bank-b:
+        condition: service_started
+      bank-c:
+        condition: service_started
+      bank-d:
+        condition: service_started
+      bank-e:
         condition: service_started
 
   central:
@@ -80,6 +140,9 @@ services:
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-key}
       BANK_A_URL: http://bank-a:4201
       BANK_B_URL: http://bank-b:4202
+      BANK_C_URL: http://bank-c:4203
+      BANK_D_URL: http://bank-d:4204
+      BANK_E_URL: http://bank-e:4205
       IPN_URL: http://ipn:4100
       SEED_DEMO: "true"
       DEMO_MODE: "true"
@@ -103,6 +166,12 @@ services:
       bank-a:
         condition: service_healthy
       bank-b:
+        condition: service_healthy
+      bank-c:
+        condition: service_healthy
+      bank-d:
+        condition: service_healthy
+      bank-e:
         condition: service_healthy
       ipn:
         condition: service_started

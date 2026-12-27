@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { BANKS, DEMO_MODE, type BankId } from '../shared/config';
+import { BANKS, BANK_IDS, DEMO_MODE, type BankId } from '../shared/config';
 import type { Pool } from '../shared/db';
 import { UpstreamError } from '../shared/http';
 import { newId, sessionToken, transferReference } from '../shared/ids';
@@ -15,6 +15,7 @@ import { EventBus } from './events';
 import { createFraudEngine } from './fraud/wiring';
 import { ApiError, createCustomer } from './accounts';
 import { createAdminRouter } from './admin';
+import { SEEDED_PASSWORD } from './seed';
 import { REVIEW_STATE, cardDto, createCardRouter, findActiveCard } from './cards';
 import { buildReconciliation, describeAddress, describeDevice, effectiveLimitMinor, hasPaidRecipient, issueCode, limitSnapshot, OTP_PURPOSES, sentTodayMinor, verifyCode } from './controls';
 import { createHash } from 'node:crypto';
@@ -52,17 +53,20 @@ interface AuthedRequest extends Request {
   token?: string;
 }
 
-const loginSchema = z.object({
-  phone: z.string().min(6),
-  password: z.string().min(4).max(128),
-});
+const loginSchema = z
+  .object({
+    phone: z.string().min(6).optional(),
+    email: z.string().min(6).optional(),
+    password: z.string().min(4).max(128),
+  })
+  .refine((data) => data.phone || data.email, { message: 'Enter your mobile number or email address.' });
 
 const registerSchema = z.object({
   phone: z.string().min(6),
   email: z.string().email(),
   fullName: z.string().min(2).max(80),
   password: z.string().min(8).max(128),
-  bankId: z.enum(['bank-a', 'bank-b'], { message: 'Choose the bank for this account.' }),
+  bankId: z.enum(BANK_IDS as [BankId, ...BankId[]], { message: 'Choose the bank for this account.' }),
 });
 
 const FIELD_LABELS: Record<string, string> = {
@@ -176,12 +180,19 @@ export function createCentralApp(options: CentralOptions): express.Express {
   // ---------------------------------------------------------------- auth
   app.post('/api/auth/login', async (req, res) => {
     const body = loginSchema.parse(req.body);
-    const phone = normalizePhone(body.phone);
+    // One identifier: a mobile number or an email address. The `phone` field
+    // is kept for the web app, which still sends it; a value with '@' is
+    // looked up as an email, anything else as a phone number.
+    const identifier = (body.email ?? body.phone ?? '').trim();
+    const isEmail = identifier.includes('@');
     const ip = req.ip ?? null;
     const now = Date.now();
     const windowStart = new Date(now - LOGIN_WINDOW_SECONDS * 1000);
-    const user = await repo.findUserByPhone(pool, phone);
-    const seededExempt = LOGIN_DEMO_EXEMPT && SEEDED_PHONES.includes(phone);
+    const user = isEmail ? await repo.findUserByEmail(pool, identifier) : await repo.findUserByPhone(pool, normalizePhone(identifier));
+    // Lockout counts per account, whatever identifier was typed: failures on
+    // the email and on the phone of the same account count together.
+    const failureKey = user?.phone ?? identifier;
+    const seededExempt = LOGIN_DEMO_EXEMPT && user !== null && SEEDED_PHONES.includes(user.phone);
 
     // A single source hammering the login route, whatever accounts it tries.
     if (ip) {
@@ -190,7 +201,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
         await audit(pool, logger, {
           action: 'AUTH_LOGIN_BLOCKED',
           actorRole: 'anonymous',
-          subject: phone,
+          subject: failureKey,
           outcome: 'denied',
           detail: { reason: 'SOURCE_LIMIT', failures: sourceFailures, windowSeconds: LOGIN_WINDOW_SECONDS },
           ip,
@@ -207,12 +218,12 @@ export function createCentralApp(options: CentralOptions): express.Express {
     // Locked account: answer with the reason and the wait, not a generic failure.
     if (user?.locked_until && new Date(user.locked_until).getTime() > now) {
       const retryAfter = Math.max(1, Math.ceil((new Date(user.locked_until).getTime() - now) / 1000));
-      await repo.recordLoginAttempt(pool, { phone, ip, outcome: 'locked' });
+      await repo.recordLoginAttempt(pool, { phone: failureKey, ip, outcome: 'locked' });
       await audit(pool, logger, {
         action: 'AUTH_LOGIN_BLOCKED',
         actorUserId: user.id,
-        actorPhone: phone,
-        subject: phone,
+        actorPhone: user.phone,
+        subject: failureKey,
         outcome: 'denied',
         detail: { reason: 'ACCOUNT_LOCKED', retryAfterSeconds: retryAfter },
         ip,
@@ -226,11 +237,11 @@ export function createCentralApp(options: CentralOptions): express.Express {
     }
 
     if (!user || !verifyPassword(body.password, user.password_hash)) {
-      await repo.recordLoginAttempt(pool, { phone, ip, outcome: 'failed' });
+      await repo.recordLoginAttempt(pool, { phone: failureKey, ip, outcome: 'failed' });
       let failures = 0;
       let locked = false;
       if (user) {
-        failures = await repo.countRecentFailures(pool, { phone }, windowStart);
+        failures = await repo.countRecentFailures(pool, { phone: failureKey }, windowStart);
         if (failures >= LOGIN_MAX_ATTEMPTS && !seededExempt) {
           const until = new Date(now + LOGIN_LOCK_SECONDS * 1000);
           await repo.lockUser(pool, user.id, until, failures);
@@ -238,8 +249,8 @@ export function createCentralApp(options: CentralOptions): express.Express {
           await audit(pool, logger, {
             action: 'AUTH_ACCOUNT_LOCKED',
             actorUserId: user.id,
-            actorPhone: phone,
-            subject: phone,
+            actorPhone: user.phone,
+            subject: failureKey,
             outcome: 'denied',
             detail: { failures, windowSeconds: LOGIN_WINDOW_SECONDS, lockSeconds: LOGIN_LOCK_SECONDS, maxAttempts: LOGIN_MAX_ATTEMPTS },
             ip,
@@ -250,9 +261,9 @@ export function createCentralApp(options: CentralOptions): express.Express {
       }
       await audit(pool, logger, {
         action: 'AUTH_LOGIN_FAILED',
-        actorPhone: phone,
+        actorPhone: failureKey,
         actorRole: 'anonymous',
-        subject: phone,
+        subject: failureKey,
         outcome: 'denied',
         detail: { attempts: failures, locked },
         ip,
@@ -268,7 +279,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
       }
       res.status(401).json({
         code: 'INVALID_CREDENTIALS',
-        message: 'رقم الهاتف أو كلمة المرور غير صحيحة',
+        message: 'بيانات الدخول غير صحيحة',
         attemptsRemaining: user && !seededExempt ? Math.max(0, LOGIN_MAX_ATTEMPTS - failures) : null,
       });
       return;
@@ -278,8 +289,8 @@ export function createCentralApp(options: CentralOptions): express.Express {
       await audit(pool, logger, {
         action: 'AUTH_LOGIN_FAILED',
         actorUserId: user.id,
-        actorPhone: phone,
-        subject: phone,
+        actorPhone: user.phone,
+        subject: failureKey,
         outcome: 'denied',
         detail: { reason: user.deleted_at ? 'ACCOUNT_DELETED' : user.status },
       });
@@ -293,8 +304,8 @@ export function createCentralApp(options: CentralOptions): express.Express {
       await audit(pool, logger, {
         action: 'AUTH_LOGIN_FAILED',
         actorUserId: user.id,
-        actorPhone: phone,
-        subject: phone,
+        actorPhone: user.phone,
+        subject: failureKey,
         outcome: 'denied',
         detail: { reason: 'EMAIL_NOT_VERIFIED' },
       });
@@ -305,7 +316,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
       return;
     }
     await repo.clearLoginFailures(pool, user.id);
-    await repo.recordLoginAttempt(pool, { phone, ip, outcome: 'success' });
+    await repo.recordLoginAttempt(pool, { phone: failureKey, ip, outcome: 'success' });
     const token = sessionToken();
     const expiresAt = new Date(Date.now() + sessionDays * 24 * 60 * 60 * 1000);
     await repo.createSessionWithDevice(pool, {
@@ -351,6 +362,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
           password: body.password,
           bankId: body.bankId,
           openingBalanceMinor: 0,
+          grantSignupBonus: true,
           actor: { role: 'user' },
         },
       );
@@ -359,7 +371,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
       res.status(201).json({
         user: userDto(user),
         balance: account ? { balanceMinor: account.balanceMinor, currency: account.currency } : null,
-        openingBalanceMinor: 0,
+        openingBalanceMinor: account ? account.balanceMinor : 0,
         verification: {
           required: verificationRequired && !user.email_verified,
           emailVerified: Boolean(user.email_verified),
@@ -1267,7 +1279,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
             bankId: user.bank_id,
             bankName: BANKS[user.bank_id as BankId]?.name ?? user.bank_id,
             balanceMinor: account.balanceMinor,
-            password: 'demo1234',
+            password: SEEDED_PASSWORD,
           };
         } catch {
           return null;

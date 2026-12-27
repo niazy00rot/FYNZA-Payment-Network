@@ -25,7 +25,10 @@ export default function Login() {
 
   const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
-  const phoneOk = /^0?1\d{9}$/.test(username.replace(/[\s+]/g, ''));
+  const isEmail = username.includes('@');
+  const identifierOk = isEmail
+    ? /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(username.trim())
+    : /^0?1\d{9}$/.test(username.replace(/[\s+]/g, ''));
   const passwordOk = password.length >= 4;
 
   const submit = async (event) => {
@@ -34,7 +37,7 @@ export default function Login() {
     setError(null);
     setNeedsVerification(false);
     setNotice(null);
-    if (!phoneOk || !passwordOk) return;
+    if (!identifierOk || !passwordOk) return;
     setBusy(true);
     try {
       const result = await api.login({ username, password });
@@ -63,8 +66,8 @@ export default function Login() {
         const left = err.body?.attemptsRemaining;
         setError(
           typeof left === 'number'
-            ? `That number and password do not match an account. ${left} attempt${left === 1 ? '' : 's'} left before the account is locked.`
-            : 'That number and password do not match an account.',
+            ? `Those sign-in details do not match an account. ${left} attempt${left === 1 ? '' : 's'} left before the account is locked.`
+            : 'Those sign-in details do not match an account.',
         );
         return;
       }
@@ -77,7 +80,7 @@ export default function Login() {
   return (
     <AuthShell
       title="Sign in"
-      subtitle="Your phone number is the account. Enter it with the password you set at registration."
+      subtitle="Your mobile number or email address is the account. Enter it with the password you set at registration."
       footer={<>No account yet? <Link to="/register" className="font-semibold text-brand">Open one in a minute</Link></>}
     >
       <form onSubmit={submit} className="space-y-4" noValidate>
@@ -85,17 +88,16 @@ export default function Login() {
           <p className="rounded-xl bg-success-soft px-3 py-2 text-[12.5px] text-success">{notice}</p>
         ) : null}
         <div>
-          <label className="label" htmlFor="username">Mobile number</label>
+          <label className="label" htmlFor="username">Mobile number or email</label>
           <input
             id="username"
-            className={`input num ${touched && !phoneOk ? 'border-danger' : ''}`}
-            inputMode="numeric"
+            className={`input ${touched && !identifierOk ? 'border-danger' : ''}`}
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             autoComplete="username"
             autoFocus={!handed.phone}
           />
-          {touched && !phoneOk ? <p className="mt-1 text-[11.5px] text-danger">Enter the 11-digit mobile number on the account.</p> : null}
+          {touched && !identifierOk ? <p className="mt-1 text-[11.5px] text-danger">Enter the mobile number or email address on the account.</p> : null}
         </div>
         <div>
           <label className="label" htmlFor="password">Password</label>
@@ -118,7 +120,7 @@ export default function Login() {
         ) : null}
         {needsVerification ? (
           <p className="text-[12.5px]">
-            <Link to={`/verify?phone=${encodeURIComponent(username.replace(/[\s+]/g, ''))}`} className="font-semibold text-brand">
+            <Link to={isEmail ? '/verify' : `/verify?phone=${encodeURIComponent(username.replace(/[\s+]/g, ''))}`} className="font-semibold text-brand">
               Confirm the email on this account
             </Link>
           </p>

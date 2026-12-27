@@ -69,12 +69,21 @@ const MOCK_LATENCY = 650;
 
 function createMockWorld() {
   const accounts = [
-    { accountNumber: '01032137407', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75, status: 'active' },
-    { accountNumber: '01233445566', name: 'Ahmed Samir', bank: 'Nile Bank', balance: 3200, status: 'active' },
-    { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 6780.5, status: 'active' },
-    { accountNumber: '01555667788', name: 'Nour Hassan', bank: 'Horizon Bank', balance: 4150.25, status: 'active' },
-    { accountNumber: '01099887766', name: 'Karim Fouad', bank: 'Horizon Bank', balance: 21300, status: 'active' },
-    { accountNumber: '01277889900', name: 'Hadir Mostafa', bank: 'Horizon Bank', balance: 1250, status: 'active' },
+    { accountNumber: '01000000000', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 410, status: 'active' },
+    { accountNumber: '01233445566', name: 'Ahmed Samir', bank: 'Nile Bank', balance: 515, status: 'active' },
+    { accountNumber: '01144556677', name: 'Mariam Adel', bank: 'Nile Bank', balance: 615, status: 'active' },
+    { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 475, status: 'active' },
+    { accountNumber: '01555667788', name: 'Nour Hassan', bank: 'Horizon Bank', balance: 675, status: 'active' },
+    { accountNumber: '01099887766', name: 'Karim Fouad', bank: 'Horizon Bank', balance: 485, status: 'active' },
+    { accountNumber: '01033445566', name: 'Tarek Mahmoud', bank: 'Delta Bank', balance: 440, status: 'active' },
+    { accountNumber: '01155667788', name: 'Salma Ibrahim', bank: 'Delta Bank', balance: 440, status: 'active' },
+    { accountNumber: '01566778899', name: 'Mostafa Adel', bank: 'Delta Bank', balance: 450, status: 'active' },
+    { accountNumber: '01044556677', name: 'Hana Youssef', bank: 'Pyramid Bank', balance: 525, status: 'active' },
+    { accountNumber: '01255667788', name: 'Omar Sherif', bank: 'Pyramid Bank', balance: 485, status: 'active' },
+    { accountNumber: '01177889900', name: 'Laila Ahmed', bank: 'Pyramid Bank', balance: 490, status: 'active' },
+    { accountNumber: '01055667788', name: 'Ziad Hassan', bank: 'Sahara Bank', balance: 525, status: 'active' },
+    { accountNumber: '01577889900', name: 'Farida Ali', bank: 'Sahara Bank', balance: 535, status: 'active' },
+    { accountNumber: '01266778899', name: 'Khaled Mahmoud', bank: 'Sahara Bank', balance: 435, status: 'active' },
   ];
   const me = accounts[0];
   const now = Date.now();
@@ -137,7 +146,7 @@ export const api = {
     if (getMode() === 'mock') {
       await wait(400);
       const account = world.accounts.find((item) => item.accountNumber === username.replace(/\s/g, ''));
-      if (!account || password !== 'demo1234') {
+      if (!account || password !== 'Fynza#2026') {
         const error = new Error('Wrong account number or password');
         error.code = 'INVALID_CREDENTIALS';
         throw error;
@@ -479,9 +488,21 @@ export const api = {
   resetMock: mockReset,
   isMock: () => getMode() === 'mock',
   demoAccounts: [
-    { accountNumber: '01032137407', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75 },
-    { accountNumber: '01144556677', name: 'Mariam Adel', bank: 'Nile Bank', balance: 8900 },
-    { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 6780.5 },
+    { accountNumber: '01000000000', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 410 },
+    { accountNumber: '01233445566', name: 'Ahmed Samir', bank: 'Nile Bank', balance: 515 },
+    { accountNumber: '01144556677', name: 'Mariam Adel', bank: 'Nile Bank', balance: 615 },
+    { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 475 },
+    { accountNumber: '01555667788', name: 'Nour Hassan', bank: 'Horizon Bank', balance: 675 },
+    { accountNumber: '01099887766', name: 'Karim Fouad', bank: 'Horizon Bank', balance: 485 },
+    { accountNumber: '01033445566', name: 'Tarek Mahmoud', bank: 'Delta Bank', balance: 440 },
+    { accountNumber: '01155667788', name: 'Salma Ibrahim', bank: 'Delta Bank', balance: 440 },
+    { accountNumber: '01566778899', name: 'Mostafa Adel', bank: 'Delta Bank', balance: 450 },
+    { accountNumber: '01044556677', name: 'Hana Youssef', bank: 'Pyramid Bank', balance: 525 },
+    { accountNumber: '01255667788', name: 'Omar Sherif', bank: 'Pyramid Bank', balance: 485 },
+    { accountNumber: '01177889900', name: 'Laila Ahmed', bank: 'Pyramid Bank', balance: 490 },
+    { accountNumber: '01055667788', name: 'Ziad Hassan', bank: 'Sahara Bank', balance: 525 },
+    { accountNumber: '01577889900', name: 'Farida Ali', bank: 'Sahara Bank', balance: 535 },
+    { accountNumber: '01266778899', name: 'Khaled Mahmoud', bank: 'Sahara Bank', balance: 435 },
   ],
 };
 

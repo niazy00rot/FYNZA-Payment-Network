@@ -1,9 +1,9 @@
 import pg from 'pg';
 
-const DATABASES = ['transec_central', 'transec_bank_a', 'transec_bank_b', 'transec_ipn'];
+const DATABASES = ['transec_central', 'transec_bank_a', 'transec_bank_b', 'transec_bank_c', 'transec_bank_d', 'transec_bank_e', 'transec_ipn'];
 
 /**
- * Creates the three databases TranSec needs (central server, bank A, bank B).
+ * Creates the six databases FYNZA needs (central server, five banks, IPN).
  * Usage: ADMIN_DATABASE_URL=postgres://user:pass@localhost:5432/postgres npx tsx scripts/create-databases.ts
  */
 export async function createDatabases(adminUrl: string, log = console.log): Promise<void> {

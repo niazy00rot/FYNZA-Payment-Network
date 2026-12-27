@@ -14,7 +14,7 @@ export interface StartedBank {
 export async function startBank(bankId: BankId, overrides: { port?: number; databaseUrl?: string; internalKey?: string } = {}): Promise<StartedBank> {
   const meta = BANKS[bankId];
   const logger = createLogger(meta.id);
-  const port = overrides.port ?? Number(process.env.PORT ?? (bankId === 'bank-a' ? 4201 : 4202));
+  const port = overrides.port ?? Number(process.env.PORT ?? BANKS[bankId].port);
   const databaseUrl = overrides.databaseUrl ?? process.env.DATABASE_URL;
   const internalKey = overrides.internalKey ?? process.env.INTERNAL_API_KEY ?? 'dev-internal-key';
   if (!databaseUrl) throw new Error(`${bankId}: DATABASE_URL is required`);

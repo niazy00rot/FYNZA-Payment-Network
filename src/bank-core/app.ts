@@ -13,7 +13,10 @@ export interface BankAppOptions {
   logger: Logger;
 }
 
-const amountSchema = z.number().int().positive().max(100_000_000);
+// The treasury is funded once with a very large opening credit, so the cap
+// sits far above any single user transfer (those are capped separately by
+// TRANSFER_LIMITS at the central server).
+const amountSchema = z.number().int().positive().max(100_000_000_000);
 
 const movementSchema = z.object({
   reference: z.string().min(3).max(64),
@@ -70,7 +73,6 @@ export function createBankApp(options: BankAppOptions): express.Express {
         accountNumber: z.string().min(4).max(40),
         holderName: z.string().min(2).max(120),
         phone: z.string().min(6).max(20),
-        balanceMinor: z.number().int().min(0),
       })
       .parse(req.body);
     const result = await createAccount(pool, body);

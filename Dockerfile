@@ -1,4 +1,4 @@
-# TranSec — صورة واحدة تخدم الخدمات الأربعة (central / ipn / bank-a / bank-b)
+# TranSec — صورة واحدة تخدم الخدمات السبع (central / ipn / bank-a / bank-b / bank-c / bank-d / bank-e)
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./

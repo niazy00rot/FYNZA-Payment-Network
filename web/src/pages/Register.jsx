@@ -78,6 +78,9 @@ export default function Register() {
             <select id="bankId" className="input" value={form.bankId} onChange={update('bankId')}>
               <option value="bank-a">Nile Bank</option>
               <option value="bank-b">Horizon Bank</option>
+              <option value="bank-c">Delta Bank</option>
+              <option value="bank-d">Pyramid Bank</option>
+              <option value="bank-e">Sahara Bank</option>
             </select>
           </div>
         </div>

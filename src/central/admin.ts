@@ -1,7 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { BankId } from '../shared/config';
-import { bankName } from '../shared/config';
+import { BANK_IDS, bankName } from '../shared/config';
 import type { Pool } from '../shared/db';
 import type { Logger } from '../shared/logger';
 import { ApiError, createCustomer } from './accounts';
@@ -25,7 +25,7 @@ const createUserSchema = z.object({
   email: z.string().email().optional(),
   fullName: z.string().min(2).max(80),
   password: z.string().min(8).max(128),
-  bankId: z.enum(['bank-a', 'bank-b']).optional(),
+  bankId: z.enum(BANK_IDS as [BankId, ...BankId[]]).optional(),
   openingBalance: z.number().min(0).max(1_000_000).optional(),
 });
 

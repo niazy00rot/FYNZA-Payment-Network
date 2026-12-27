@@ -186,12 +186,13 @@ export interface InsertTransferInput {
   currency: string;
   note: string | null;
   status: 'pending' | 'settled' | 'refused' | 'failed';
+  settledAt?: Date | null;
 }
 
 export async function insertTransfer(pool: Pool, input: InsertTransferInput): Promise<TransferRow> {
   const res = await pool.query<TransferRow>(
-    `insert into transfers (id, reference, user_id, idempotency_key, from_bank, from_account, from_name, to_bank, to_account, to_name, to_phone, amount_minor, currency, note, status)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    `insert into transfers (id, reference, user_id, idempotency_key, from_bank, from_account, from_name, to_bank, to_account, to_name, to_phone, amount_minor, currency, note, status, settled_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      returning *`,
     [
       input.id,
@@ -209,9 +210,21 @@ export async function insertTransfer(pool: Pool, input: InsertTransferInput): Pr
       input.currency,
       input.note,
       input.status,
+      input.settledAt ?? null,
     ],
   );
   return res.rows[0];
+}
+
+/** How many live operator accounts exist. The system is built for exactly one. */
+export async function countAdmins(pool: Pool): Promise<number> {
+  const res = await pool.query<{ count: string }>(`select count(*)::text as count from users where role = 'admin' and deleted_at is null`);
+  return Number(res.rows[0]?.count ?? 0);
+}
+
+export async function listAdmins(pool: Pool): Promise<UserRow[]> {
+  const res = await pool.query<UserRow>(`select * from users where role = 'admin' and deleted_at is null order by created_at asc`);
+  return res.rows;
 }
 
 export async function findTransferByIdempotencyKey(pool: Pool, userId: string, key: string): Promise<TransferRow | null> {

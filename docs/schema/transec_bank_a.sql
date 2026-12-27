@@ -30,11 +30,9 @@ CREATE TABLE public.accounts (
     account_number text NOT NULL,
     holder_name text NOT NULL,
     phone text NOT NULL,
-    balance_minor bigint NOT NULL,
     currency text DEFAULT 'EGP'::text NOT NULL,
     status text DEFAULT 'active'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT accounts_balance_minor_check CHECK ((balance_minor >= 0))
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 

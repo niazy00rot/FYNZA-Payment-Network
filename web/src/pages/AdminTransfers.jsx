@@ -38,7 +38,7 @@ export default function AdminTransfers() {
     <div className="space-y-5">
       <header>
         <h1 className="text-[24px] font-bold tracking-tight">Transfers</h1>
-        <p className="text-[13px] text-muted">Every transfer across both banks, with its status and reference.</p>
+        <p className="text-[13px] text-muted">Every transfer across all five banks, with its status and reference.</p>
       </header>
 
       <div className="flex flex-wrap gap-2">

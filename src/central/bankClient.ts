@@ -26,7 +26,7 @@ export interface NetworkHealth {
   banks: { id: string; name: string; status: string; latencyMs: number }[];
 }
 
-/** Talks to the two banks and to the IPN. The central server never touches a bank database directly. */
+/** Talks to the five banks and to the IPN. The central server never touches a bank database directly. */
 export class NetworkClient {
   constructor(
     private readonly bankUrls: Record<BankId, string>,
@@ -44,7 +44,7 @@ export class NetworkClient {
     });
   }
 
-  async createAccount(bankId: BankId, input: { accountNumber: string; holderName: string; phone: string; balanceMinor: number }) {
+  async createAccount(bankId: BankId, input: { accountNumber: string; holderName: string; phone: string }) {
     return callJson<AccountSnapshot & { created: boolean }>(bankId, `${this.bankUrls[bankId]}/internal/accounts`, {
       method: 'POST',
       body: input,
@@ -80,18 +80,27 @@ export class NetworkClient {
     await callJson('ipn', `${this.ipnUrl}/v1/directory`, { method: 'POST', body: entry, headers: this.headers() });
   }
 
-  async credit(bankId: BankId, input: { accountNumber: string; reference: string; amountMinor: number; counterpartyName?: string; note?: string }) {
+  async credit(bankId: BankId, input: { accountNumber: string; reference: string; amountMinor: number; counterpartyName?: string; counterpartyBank?: string; note?: string }) {
     return callJson<{ balanceAfterMinor: number; currency: string }>(bankId, `${this.bankUrls[bankId]}/internal/credit`, {
       method: 'POST',
-      body: { ...input, counterpartyBank: 'FYNZA cash desk' },
+      body: { ...input, counterpartyBank: input.counterpartyBank ?? 'FYNZA cash desk' },
       headers: this.headers(),
     });
   }
 
-  async debit(bankId: BankId, input: { accountNumber: string; reference: string; amountMinor: number; counterpartyName?: string; note?: string }) {
+  async debit(bankId: BankId, input: { accountNumber: string; reference: string; amountMinor: number; counterpartyName?: string; counterpartyBank?: string; note?: string }) {
     return callJson<{ balanceAfterMinor: number; currency: string }>(bankId, `${this.bankUrls[bankId]}/internal/debit`, {
       method: 'POST',
-      body: { ...input, counterpartyBank: 'FYNZA cash desk' },
+      body: { ...input, counterpartyBank: input.counterpartyBank ?? 'FYNZA cash desk' },
+      headers: this.headers(),
+    });
+  }
+
+  /** Reverses a debit made under the same reference. Used to compensate a grant whose credit failed. */
+  async reverseDebit(bankId: BankId, input: { accountNumber: string; reference: string; amountMinor: number }) {
+    return callJson<{ balanceAfterMinor: number; currency: string }>(bankId, `${this.bankUrls[bankId]}/internal/reverse`, {
+      method: 'POST',
+      body: input,
       headers: this.headers(),
     });
   }

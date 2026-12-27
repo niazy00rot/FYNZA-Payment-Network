@@ -7,6 +7,7 @@ import { startBank } from '../src/bank-core/service';
 import { startIpn } from '../src/ipn/service';
 import { startCentral } from '../src/central/service';
 import { consoleMailbox, consoleOutbox } from '../src/central/otp';
+import { TREASURY_FUNDING_MINOR } from '../src/shared/config';
 
 // The tests use the console mail transport: the real one needs live SMTP credentials.
 process.env.OTP_TRANSPORT = 'console';
@@ -19,6 +20,9 @@ let postgres: EmbeddedPostgres;
 let central: Awaited<ReturnType<typeof startCentral>>;
 let bankA: Awaited<ReturnType<typeof startBank>>;
 let bankB: Awaited<ReturnType<typeof startBank>>;
+let bankC: Awaited<ReturnType<typeof startBank>>;
+let bankD: Awaited<ReturnType<typeof startBank>>;
+let bankE: Awaited<ReturnType<typeof startBank>>;
 let ipn: Awaited<ReturnType<typeof startIpn>>;
 
 async function api(path: string, init: RequestInit = {}, token?: string): Promise<{ status: number; body: any }> {
@@ -53,21 +57,38 @@ async function bankAccount(url: string, accountNumber: string) {
   return response.json() as Promise<{ balanceMinor: number; holderName: string }>;
 }
 
+/** The ledger entries of one bank account, as the bank service reports them. */
+async function bankLedger(url: string, accountNumber: string): Promise<any[]> {
+  const response = await fetch(`${url}/internal/accounts/${accountNumber}/ledger`, { headers: { 'x-internal-key': INTERNAL_KEY } });
+  assert.equal(response.status, 200, `bank ledger ${accountNumber}`);
+  const body = await response.json() as any;
+  return body.entries;
+}
+
+/** A balance derived from the ledger: credits and debit reversals add, debits subtract. */
+function ledgerBalance(ledger: any[]): number {
+  return ledger.reduce((sum, entry) => sum + (entry.direction === 'debit' ? -entry.amountMinor : entry.amountMinor), 0);
+}
+
 before(async () => {
   postgres = new EmbeddedPostgres({ databaseDir: DATA_DIR, user: 'transec', password: 'transec', port: PG_PORT, persistent: false });
   await postgres.initialise();
   await postgres.start();
-  for (const name of ['central', 'bank_a', 'bank_b', 'ipn']) await postgres.createDatabase(`t_${name}`);
+  for (const name of ['central', 'bank_a', 'bank_b', 'bank_c', 'bank_d', 'bank_e', 'ipn']) await postgres.createDatabase(`t_${name}`);
 
   const base = `postgres://transec:transec@127.0.0.1:${PG_PORT}`;
   bankA = await startBank('bank-a', { port: 0, databaseUrl: `${base}/t_bank_a`, internalKey: INTERNAL_KEY });
   bankB = await startBank('bank-b', { port: 0, databaseUrl: `${base}/t_bank_b`, internalKey: INTERNAL_KEY });
-  ipn = await startIpn({ port: 0, databaseUrl: `${base}/t_ipn`, internalKey: INTERNAL_KEY, bankUrls: { 'bank-a': bankA.url, 'bank-b': bankB.url } });
+  bankC = await startBank('bank-c', { port: 0, databaseUrl: `${base}/t_bank_c`, internalKey: INTERNAL_KEY });
+  bankD = await startBank('bank-d', { port: 0, databaseUrl: `${base}/t_bank_d`, internalKey: INTERNAL_KEY });
+  bankE = await startBank('bank-e', { port: 0, databaseUrl: `${base}/t_bank_e`, internalKey: INTERNAL_KEY });
+  const bankUrls = { 'bank-a': bankA.url, 'bank-b': bankB.url, 'bank-c': bankC.url, 'bank-d': bankD.url, 'bank-e': bankE.url };
+  ipn = await startIpn({ port: 0, databaseUrl: `${base}/t_ipn`, internalKey: INTERNAL_KEY, bankUrls });
   central = await startCentral({
     port: 0,
     databaseUrl: `${base}/t_central`,
     internalKey: INTERNAL_KEY,
-    bankUrls: { 'bank-a': bankA.url, 'bank-b': bankB.url },
+    bankUrls,
     ipnUrl: ipn.url,
     seed: true,
     webDist: '/nonexistent',
@@ -79,12 +100,15 @@ after(async () => {
   await ipn?.close();
   await bankA?.close();
   await bankB?.close();
+  await bankC?.close();
+  await bankD?.close();
+  await bankE?.close();
   await postgres?.stop();
   rmSync(DATA_DIR, { recursive: true, force: true });
 });
 
 test('acceptance 1: a transfer from bank A to bank B settles in seconds and shows in the recipient balance', async () => {
-  const sender = await login('01032137407');
+  const sender = await login('01000000000');
   const before = await api('/api/me', {}, sender.token);
   assert.equal(before.status, 200);
 
@@ -97,7 +121,7 @@ test('acceptance 1: a transfer from bank A to bank B settles in seconds and show
       body: JSON.stringify({ amount: 250, phone: '01122334455', note: 'تجربة تحويل بين بنكين' }),
       headers: { 'idempotency-key': `acc1-${started}` },
     },
-    '01032137407@fynza.local',
+    '01000000000@fynza.local',
   );
   const elapsed = Date.now() - started;
 
@@ -137,7 +161,7 @@ test('acceptance 2: sending to 3 different accounts inside a minute stops the tr
   assert.ok(second.body.alert, 'the refusal must carry a fraud alert');
   assert.ok(second.body.alert.distinctRecipients >= 2);
 
-  const third = await transferCall(attacker.token, { method: 'POST', body: JSON.stringify({ amount: 10, phone: '01277889900' }) }, '01144556677@fynza.local');
+  const third = await transferCall(attacker.token, { method: 'POST', body: JSON.stringify({ amount: 10, phone: '01033445566' }) }, '01144556677@fynza.local');
   assert.equal(third.status, 423, JSON.stringify(third.body));
   assert.equal(third.body.code, 'ACCOUNT_FLAGGED');
 
@@ -195,15 +219,15 @@ test('you cannot transfer to your own account', async () => {
 });
 
 test('a recipient can be found by name and added as a beneficiary', async () => {
-  const user = await login('01032137407');
-  const search = await api('/api/resolve?name=Hadir', {}, user.token);
+  const user = await login('01000000000');
+  const search = await api('/api/resolve?name=Tarek', {}, user.token);
   assert.equal(search.status, 200);
   assert.ok(search.body.matches.length >= 1);
-  assert.equal(search.body.matches[0].bankId, 'bank-b');
+  assert.equal(search.body.matches[0].bankId, 'bank-c');
 
-  const added = await api('/api/beneficiaries', { method: 'POST', body: JSON.stringify({ phone: '01277889900' }) }, user.token);
+  const added = await api('/api/beneficiaries', { method: 'POST', body: JSON.stringify({ phone: '01033445566' }) }, user.token);
   assert.equal(added.status, 201, JSON.stringify(added.body));
-  assert.equal(added.body.beneficiary.name, 'Hadir Mostafa');
+  assert.equal(added.body.beneficiary.name, 'Tarek Mahmoud');
 });
 
 // ---------------------------------------------------------------------------
@@ -224,17 +248,131 @@ async function adminLogin(): Promise<string> {
   return result.body.token;
 }
 
-test('registration creates a real bank account with a zero opening balance', async () => {
+test('registration creates a real bank account with a 1,000 EGP welcome bonus from the treasury', async () => {
   const result = await register('01011112222', 'New Customer', 'StrongPass1');
   assert.equal(result.status, 201, JSON.stringify(result.body));
   assert.equal(result.body.user.phone, '01011112222');
   assert.equal(result.body.user.role, 'user');
-  assert.equal(result.body.balance.balanceMinor, 0);
+  assert.equal(result.body.balance.balanceMinor, 100_000, 'the reported balance is the 1,000 EGP bonus');
+  assert.equal(result.body.openingBalanceMinor, 100_000, 'the opening balance is the real value, not zero');
   const account = await bankAccount(bankA.url, result.body.user.accountNumber);
-  assert.equal(account.balanceMinor, 0);
+  assert.equal(account.balanceMinor, 100_000);
   assert.equal(account.holderName, 'New Customer');
+
+  // The bonus is a real ledger movement: the balance is the sum of the entries.
+  const ledger = await bankLedger(bankA.url, result.body.user.accountNumber);
+  assert.equal(ledgerBalance(ledger), 100_000, 'the balance is exactly the sum of the ledger');
+  assert.equal(ledger.length, 1, 'one entry: the treasury credit');
+  assert.equal(ledger[0].direction, 'credit');
+  assert.equal(ledger[0].transferRef, `FUND-${result.body.user.accountNumber}`);
+  assert.equal(ledger[0].counterpartyName, 'FYNZA Treasury');
+
+  // And it is a settled transfer in History, from the treasury.
   const again = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01011112222', password: 'StrongPass1' }) });
   assert.equal(again.status, 200);
+  const history = await api('/api/transactions', {}, again.body.token);
+  assert.equal(history.body.transactions.length, 1);
+  assert.equal(history.body.transactions[0].amountMinor, 100_000);
+  assert.equal(history.body.transactions[0].direction, 'in');
+  assert.equal(history.body.transactions[0].counterparty.name, 'FYNZA Treasury');
+  assert.equal(history.body.transactions[0].status, 'settled');
+});
+
+test('login works with the email address as well as the phone number', async () => {
+  const phone = '01077770012';
+  const email = `${phone}@example.test`;
+  const registered = await register(phone, 'Email Login', 'StrongPass1', email);
+  assert.equal(registered.status, 201, JSON.stringify(registered.body));
+
+  const byEmail = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password: 'StrongPass1' }) });
+  assert.equal(byEmail.status, 200, JSON.stringify(byEmail.body));
+  assert.equal(byEmail.body.user.id, registered.body.user.id, 'the same account signs in by email');
+  assert.ok(byEmail.body.token, 'a token is issued');
+
+  const byPhone = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  assert.equal(byPhone.status, 200, JSON.stringify(byPhone.body));
+  assert.equal(byPhone.body.user.id, registered.body.user.id, 'the same account signs in by phone');
+
+  // A wrong password via email is the same generic refusal as via phone.
+  const wrong = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password: 'wrong-password' }) });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.body.code, 'INVALID_CREDENTIALS');
+  assert.equal(wrong.body.message, 'بيانات الدخول غير صحيحة');
+
+  // An unknown email does not reveal that the account does not exist.
+  const unknown = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ email: 'nobody@example.test', password: 'StrongPass1' }) });
+  assert.equal(unknown.status, 401);
+  assert.equal(unknown.body.code, 'INVALID_CREDENTIALS');
+});
+
+test('a new signup ends with a 1,000 EGP balance that is exactly the sum of its ledger', async () => {
+  const created = await register('01077770011', 'Ledger Proof', 'StrongPass1', 'ledger.proof@example.test', 'bank-b');
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const account = await bankAccount(bankB.url, created.body.user.accountNumber);
+  const ledger = await bankLedger(bankB.url, created.body.user.accountNumber);
+  assert.equal(account.balanceMinor, 100_000);
+  assert.equal(ledgerBalance(ledger), account.balanceMinor, 'balance == SUM(ledger)');
+
+  // The treasury lost exactly the bonus it granted, and its balance is ledger-derived too.
+  const treasury = await bankAccount(bankA.url, '900000000001');
+  const treasuryLedger = await bankLedger(bankA.url, '900000000001');
+  assert.equal(ledgerBalance(treasuryLedger), treasury.balanceMinor, 'the treasury balance is also ledger-derived');
+  assert.ok(treasuryLedger.some((entry: any) => entry.direction === 'credit' && entry.transferRef === 'TREASURY-FUNDING'), 'the funding credit is in the ledger');
+});
+
+test('every seeded account balance equals the sum of its ledger entries', async () => {
+  const seeded: Array<[string, string]> = [
+    ['bank-a', '100000000001'], ['bank-a', '100000000002'], ['bank-a', '100000000003'],
+    ['bank-b', '200000000001'], ['bank-b', '200000000002'], ['bank-b', '200000000003'],
+    ['bank-c', '300000000001'], ['bank-c', '300000000002'], ['bank-c', '300000000003'],
+    ['bank-d', '400000000001'], ['bank-d', '400000000002'], ['bank-d', '400000000003'],
+    ['bank-e', '500000000001'], ['bank-e', '500000000002'], ['bank-e', '500000000003'],
+  ];
+  const bankUrls: Record<string, string> = { 'bank-a': bankA.url, 'bank-b': bankB.url, 'bank-c': bankC.url, 'bank-d': bankD.url, 'bank-e': bankE.url };
+  for (const [bank, accountNumber] of seeded) {
+    const url = bankUrls[bank];
+    const account = await bankAccount(url, accountNumber);
+    const ledger = await bankLedger(url, accountNumber);
+    assert.ok(ledger.length >= 3, `${accountNumber} has its opening grant plus seeded transfers`);
+    assert.equal(ledgerBalance(ledger), account.balanceMinor, `${accountNumber}: balance == SUM(ledger)`);
+  }
+});
+
+test('all five banks are reachable through the network status', async () => {
+  const user = await login('01000000000');
+  const network = await api('/api/network', {}, user.token);
+  assert.equal(network.status, 200, JSON.stringify(network.body));
+  assert.equal(network.body.banks.length, 5, 'five banks in the network');
+  assert.deepEqual(
+    network.body.banks.map((b: any) => b.id),
+    ['bank-a', 'bank-b', 'bank-c', 'bank-d', 'bank-e'],
+  );
+  for (const bank of network.body.banks) {
+    assert.equal(bank.status, 'up', `${bank.id} is up`);
+  }
+  assert.equal(network.body.status, 'ok');
+});
+
+test('a cross-bank transfer into the new Sahara Bank settles', async () => {
+  const created = await register('01077770021', 'Bank E Tester', 'StrongPass1', 'bank.e.tester@example.test', 'bank-c');
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.user.bankId, 'bank-c');
+  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01077770021', password: 'StrongPass1' }) });
+  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+
+  const recipientBefore = await bankAccount(bankE.url, '500000000001');
+  const result = await transferCall(
+    signedIn.body.token,
+    { method: 'POST', body: JSON.stringify({ amount: 20, phone: '01055667788' }) },
+    'bank.e.tester@example.test',
+  );
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  assert.equal(result.body.transfer.status, 'settled');
+  assert.equal(result.body.transfer.counterparty.bankId, 'bank-e');
+  assert.equal(result.body.transfer.counterparty.bankName, 'Sahara Bank');
+
+  const recipientAfter = await bankAccount(bankE.url, '500000000001');
+  assert.equal(recipientAfter.balanceMinor, recipientBefore.balanceMinor + 2_000, 'Sahara Bank balance grows by the transfer');
 });
 
 test('the customer chooses the bank, not the phone prefix', async () => {
@@ -293,7 +431,7 @@ test('registration opens no session, and the code sent to the account email veri
 });
 
 test('a wrong password is rejected and no session is issued', async () => {
-  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'wrong-password' }) });
+  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'wrong-password' }) });
   assert.equal(result.status, 401);
   assert.equal(result.body.code, 'INVALID_CREDENTIALS');
   assert.equal(result.body.token, undefined);
@@ -473,9 +611,9 @@ test('five wrong passwords lock the account, the right password is refused while
 
 test('the seeded customer accounts never lock themselves out', async () => {
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'wrong-password' }) });
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'wrong-password' }) });
   }
-  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'Fynza#2026' }) });
+  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'Fynza#2026' }) });
   assert.equal(result.status, 200, JSON.stringify(result.body));
 });
 
@@ -484,7 +622,7 @@ test('the seeded customer accounts never lock themselves out', async () => {
 // ---------------------------------------------------------------------------
 
 test('a transfer to a number with no account is refused and written to the audit log', async () => {
-  const user = await login('01032137407');
+  const user = await login('01000000000');
   const before = await api('/api/me', {}, user.token);
   const result = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01599998888' }) }, user.token);
   assert.equal(result.status, 404);
@@ -502,7 +640,7 @@ test('a transfer to a number with no account is refused and written to the audit
 test('a new recipient needs a code, a wrong code is refused, and the recipient is remembered after one transfer', async () => {
   const sender = await login('01555667788');
   const email = '01555667788@fynza.local';
-  const payload = { method: 'POST' as const, body: JSON.stringify({ amount: 7, phone: '01277889900' }) };
+  const payload = { method: 'POST' as const, body: JSON.stringify({ amount: 7, phone: '01033445566' }) };
 
   const asked = await api('/api/transfers', payload, sender.token);
   assert.equal(asked.status, 428, JSON.stringify(asked.body));
@@ -510,15 +648,15 @@ test('a new recipient needs a code, a wrong code is refused, and the recipient i
   const code = consoleOutbox.get(email);
   assert.ok(code, 'the code reached the registered address');
 
-  const wrong = await api('/api/transfers', { ...payload, body: JSON.stringify({ amount: 7, phone: '01277889900', code: '000000' === code ? '111111' : '000000' }) }, sender.token);
+  const wrong = await api('/api/transfers', { ...payload, body: JSON.stringify({ amount: 7, phone: '01033445566', code: '000000' === code ? '111111' : '000000' }) }, sender.token);
   assert.equal(wrong.status, 400);
   assert.equal(wrong.body.code, 'OTP_INVALID');
 
-  const ok = await api('/api/transfers', { ...payload, body: JSON.stringify({ amount: 7, phone: '01277889900', code }) }, sender.token);
+  const ok = await api('/api/transfers', { ...payload, body: JSON.stringify({ amount: 7, phone: '01033445566', code }) }, sender.token);
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
   assert.equal(ok.body.transfer.status, 'settled');
 
-  const again = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 7, phone: '01277889900' }) }, sender.token);
+  const again = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 7, phone: '01033445566' }) }, sender.token);
   assert.equal(again.status, 201, 'the second transfer to the same recipient asks for nothing');
 });
 
@@ -576,12 +714,13 @@ test('the reconciliation for today balances and the run is stored', async () => 
   const day = new Date().toISOString().slice(0, 10);
   const preview = await api(`/api/admin/reconciliation?day=${day}`, {}, admin);
   assert.equal(preview.status, 200, JSON.stringify(preview.body));
-  assert.equal(preview.body.banks.length, 2);
+  assert.equal(preview.body.banks.length, 5);
   for (const bank of preview.body.banks) {
     assert.equal(bank.varianceDebitsMinor, 0, `${bank.bankName} debit variance`);
     assert.equal(bank.varianceCreditsMinor, 0, `${bank.bankName} credit variance`);
   }
-  assert.equal(preview.body.system.moneyCreatedMinor, 0);
+  // The only money the system ever issued is the one-time treasury funding.
+  assert.equal(preview.body.system.moneyCreatedMinor, TREASURY_FUNDING_MINOR);
 
   const stored = await api('/api/admin/reconciliation', { method: 'POST', body: JSON.stringify({ day }) }, admin);
   assert.equal(stored.status, 201, JSON.stringify(stored.body));

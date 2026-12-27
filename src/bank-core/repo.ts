@@ -21,6 +21,32 @@ export interface AccountRow {
   status: string;
 }
 
+/** Signed amount of one ledger entry: debits negative, everything else positive. */
+function signedAmount(direction: string, amountMinor: number): number {
+  return direction === 'debit' ? -amountMinor : amountMinor;
+}
+
+function signedAmountSql(directionColumn: string, amountColumn: string): string {
+  return `case when ${directionColumn} = 'debit' then -${amountColumn} else ${amountColumn} end`;
+}
+
+/** Anything with a query method: a pool, or a transaction client. */
+type Queryable = Pick<Pool, 'query'>;
+
+/**
+ * The one place a balance is ever computed: the sum of an account's ledger
+ * entries. There is no balance column anywhere — a balance is a fact derived
+ * from movements, so it can never drift from the ledger.
+ */
+export async function getBalanceMinor(db: Queryable, accountNumber: string): Promise<number> {
+  const res = await db.query<{ total: string | null }>(
+    `select coalesce(sum(${signedAmountSql('direction', 'amount_minor')}), 0)::text as total
+       from ledger where account_number = $1`,
+    [accountNumber],
+  );
+  return Number(res.rows[0]?.total ?? 0);
+}
+
 export interface AccountView {
   accountNumber: string;
   holderName: string;
@@ -42,17 +68,29 @@ export function toAccountView(row: AccountRow): AccountView {
 }
 
 export async function getAccount(pool: Pool, accountNumber: string): Promise<AccountView | null> {
-  const res = await pool.query<AccountRow>('select * from accounts where account_number = $1', [accountNumber]);
-  return res.rowCount ? toAccountView(res.rows[0]) : null;
+  const res = await pool.query<Omit<AccountRow, 'balance_minor'>>('select account_number, holder_name, phone, currency, status from accounts where account_number = $1', [accountNumber]);
+  if (!res.rowCount) return null;
+  const balanceMinor = await getBalanceMinor(pool, accountNumber);
+  return toAccountView({ ...res.rows[0], balance_minor: String(balanceMinor) });
 }
 
 export async function getAccountByPhone(pool: Pool, phone: string): Promise<AccountView | null> {
-  const res = await pool.query<AccountRow>('select * from accounts where phone = $1', [phone]);
-  return res.rowCount ? toAccountView(res.rows[0]) : null;
+  const res = await pool.query<Omit<AccountRow, 'balance_minor'>>('select account_number, holder_name, phone, currency, status from accounts where phone = $1', [phone]);
+  if (!res.rowCount) return null;
+  const balanceMinor = await getBalanceMinor(pool, res.rows[0].account_number);
+  return toAccountView({ ...res.rows[0], balance_minor: String(balanceMinor) });
 }
 
 export async function listAccounts(pool: Pool): Promise<AccountView[]> {
-  const res = await pool.query<AccountRow>('select * from accounts order by created_at asc');
+  const res = await pool.query<AccountRow>(
+    `select a.account_number, a.holder_name, a.phone,
+            coalesce(sum(${signedAmountSql('l.direction', 'l.amount_minor')}), 0)::text as balance_minor,
+            a.currency, a.status
+       from accounts a
+       left join ledger l on l.account_number = a.account_number
+      group by a.account_number, a.holder_name, a.phone, a.currency, a.status, a.created_at
+      order by a.created_at asc`,
+  );
   return res.rows.map(toAccountView);
 }
 
@@ -60,19 +98,18 @@ export interface CreateAccountInput {
   accountNumber: string;
   holderName: string;
   phone: string;
-  balanceMinor: number;
   currency?: string;
 }
 
 export async function createAccount(pool: Pool, input: CreateAccountInput): Promise<{ account: AccountView; created: boolean }> {
-  const res = await pool.query<AccountRow>(
-    `insert into accounts (account_number, holder_name, phone, balance_minor, currency)
-     values ($1, $2, $3, $4, $5)
+  const res = await pool.query<Omit<AccountRow, 'balance_minor'>>(
+    `insert into accounts (account_number, holder_name, phone, currency)
+     values ($1, $2, $3, $4)
      on conflict (account_number) do nothing
-     returning *`,
-    [input.accountNumber, input.holderName, input.phone, input.balanceMinor, input.currency ?? 'EGP'],
+     returning account_number, holder_name, phone, currency, status`,
+    [input.accountNumber, input.holderName, input.phone, input.currency ?? 'EGP'],
   );
-  if (res.rowCount) return { account: toAccountView(res.rows[0]), created: true };
+  if (res.rowCount) return { account: toAccountView({ ...res.rows[0], balance_minor: '0' }), created: true };
   const existing = await getAccount(pool, input.accountNumber);
   if (!existing) throw new BankError(409, 'PHONE_ALREADY_USED', 'هذا الرقم مسجل بالفعل في حساب آخر داخل البنك');
   return { account: existing, created: false };
@@ -107,7 +144,7 @@ export async function applyEntry(pool: Pool, input: ApplyEntryInput): Promise<Ap
   }
 
   return withTransaction(pool, async (client) => {
-    const locked = await client.query<AccountRow>('select * from accounts where account_number = $1 for update', [accountNumber]);
+    const locked = await client.query<Omit<AccountRow, 'balance_minor'>>('select account_number, holder_name, phone, currency, status from accounts where account_number = $1 for update', [accountNumber]);
     if (!locked.rowCount) throw new BankError(404, 'ACCOUNT_NOT_FOUND', 'الحساب غير موجود');
     const account = locked.rows[0];
 
@@ -115,17 +152,21 @@ export async function applyEntry(pool: Pool, input: ApplyEntryInput): Promise<Ap
       throw new BankError(423, 'ACCOUNT_BLOCKED', 'الحساب موقوف');
     }
 
+    // The balance is the ledger, read inside the same transaction: the row
+    // lock above serialises concurrent movements on this account, so the
+    // sum cannot change under us between the check and the insert.
+    const balance = await getBalanceMinor(client, accountNumber);
+
     if (direction === 'debit_reversal') {
       const original = await client.query('select 1 from ledger where transfer_ref = $1 and direction = $2 and account_number = $3', [
         transferRef,
         'debit',
         accountNumber,
       ]);
-      if (!original.rowCount) return { balanceMinor: Number(account.balance_minor), duplicate: true };
+      if (!original.rowCount) return { balanceMinor: balance, duplicate: true };
     }
 
-    const signed = direction === 'debit' ? -amountMinor : amountMinor;
-    const balance = Number(account.balance_minor);
+    const signed = signedAmount(direction, amountMinor);
     if (direction === 'debit' && balance < amountMinor) {
       throw new BankError(409, 'INSUFFICIENT_FUNDS', 'الرصيد غير كافٍ');
     }
@@ -143,7 +184,6 @@ export async function applyEntry(pool: Pool, input: ApplyEntryInput): Promise<Ap
       return { balanceMinor: balance, duplicate: true };
     }
 
-    await client.query('update accounts set balance_minor = $1 where account_number = $2', [nextBalance, accountNumber]);
     return { balanceMinor: nextBalance, duplicate: false };
   });
 }
@@ -180,9 +220,11 @@ export async function listLedger(pool: Pool, accountNumber: string, limit = 50):
 }
 
 /**
- * One day's books, read from the bank's own ledger: opening balance, what moved in
- * and out during the day, and the closing balance the accounts carry now. The
- * central server recomputes the same day from the transfer ledger and compares.
+ * One day's books, read from the bank's own ledger only: opening balance,
+ * what moved in and out during the day, and the closing balance. Every
+ * balance here is a sum of ledger entries — the accounts table holds no
+ * money. The central server recomputes the same day from the transfer
+ * ledger and compares.
  */
 export async function reconcileDay(pool: Pool, day: string): Promise<{
   day: string;
@@ -193,27 +235,29 @@ export async function reconcileDay(pool: Pool, day: string): Promise<{
   movements: number;
   accounts: number;
 }> {
-  const accounts = await pool.query<{ account_number: string; balance_minor: string }>(`select account_number, balance_minor from accounts`);
-  const ledger = await pool.query<{ account_number: string; direction: string; amount_minor: string; balance_after_minor: string; created_at: Date }>(
-    `select account_number, direction, amount_minor, balance_after_minor, created_at from ledger order by created_at asc`,
+  const accounts = await pool.query<{ account_number: string }>(`select account_number from accounts`);
+  const ledger = await pool.query<{ account_number: string; direction: string; amount_minor: string; created_at: Date }>(
+    `select account_number, direction, amount_minor, created_at from ledger order by created_at asc`,
   );
 
-  const current = new Map<string, number>();
-  for (const row of accounts.rows) current.set(row.account_number, Number(row.balance_minor));
+  const opening = new Map<string, number>();
+  const closing = new Map<string, number>();
+  for (const row of accounts.rows) {
+    opening.set(row.account_number, 0);
+    closing.set(row.account_number, 0);
+  }
 
-  const allDelta = new Map<string, number>();
-  const lastBefore = new Map<string, number>();
   let debits = 0;
   let credits = 0;
   let movements = 0;
 
   for (const row of ledger.rows) {
-    const amount = Number(row.amount_minor);
-    const signed = row.direction === 'credit' || row.direction === 'credit_reversal' ? amount : -amount;
+    const signed = signedAmount(row.direction, Number(row.amount_minor));
+    closing.set(row.account_number, (closing.get(row.account_number) ?? 0) + signed);
     const dayOfRow = new Date(row.created_at).toISOString().slice(0, 10);
-    allDelta.set(row.account_number, (allDelta.get(row.account_number) ?? 0) + signed);
-    if (dayOfRow < day) lastBefore.set(row.account_number, Number(row.balance_after_minor));
-    if (dayOfRow === day) {
+    if (dayOfRow < day) {
+      opening.set(row.account_number, (opening.get(row.account_number) ?? 0) + signed);
+    } else if (dayOfRow === day) {
       movements += 1;
       if (signed >= 0) credits += signed;
       else debits += -signed;
@@ -222,12 +266,9 @@ export async function reconcileDay(pool: Pool, day: string): Promise<{
 
   let openingTotal = 0;
   let closingTotal = 0;
-  for (const [accountNumber, balance] of current) {
-    const opening = lastBefore.has(accountNumber)
-      ? lastBefore.get(accountNumber)!
-      : balance - (allDelta.get(accountNumber) ?? 0);
-    openingTotal += opening;
-    closingTotal += balance;
+  for (const accountNumber of opening.keys()) {
+    openingTotal += opening.get(accountNumber) ?? 0;
+    closingTotal += closing.get(accountNumber) ?? 0;
   }
 
   return {

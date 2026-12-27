@@ -1,6 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { BANKS, type BankId } from '../shared/config';
+import { BANKS, BANK_IDS, type BankId } from '../shared/config';
 import type { Pool } from '../shared/db';
 import { callJson, internalHeaders, UpstreamError } from '../shared/http';
 import { newId } from '../shared/ids';
@@ -28,10 +28,13 @@ export interface Settlement {
   completedAt?: string;
 }
 
+/** The bank ids, as a zod enum — one source of truth, from the BANKS registry. */
+const bankIdEnum = () => z.enum(BANK_IDS as [BankId, ...BankId[]]);
+
 const transferSchema = z.object({
   reference: z.string().min(3).max(64),
-  from: z.object({ bankId: z.enum(['bank-a', 'bank-b']), accountNumber: z.string().min(4), holderName: z.string().max(120).optional() }),
-  to: z.object({ bankId: z.enum(['bank-a', 'bank-b']), accountNumber: z.string().min(4) }),
+  from: z.object({ bankId: bankIdEnum(), accountNumber: z.string().min(4), holderName: z.string().max(120).optional() }),
+  to: z.object({ bankId: bankIdEnum(), accountNumber: z.string().min(4) }),
   amountMinor: z.number().int().positive().max(100_000_000),
   currency: z.string().length(3).default('EGP'),
   note: z.string().max(200).optional(),
@@ -105,7 +108,7 @@ export function createIpnApp(options: IpnOptions): express.Express {
       .object({
         phone: z.string().min(6).max(20),
         fullName: z.string().min(2).max(120),
-        bankId: z.enum(['bank-a', 'bank-b']),
+        bankId: bankIdEnum(),
         accountNumber: z.string().min(4).max(40),
       })
       .parse(req.body);

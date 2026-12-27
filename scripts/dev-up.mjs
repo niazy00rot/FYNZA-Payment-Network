@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Starts the whole TranSec stack with one command.
- *   npm run demo  -> embedded PostgreSQL + the four services + built React app
+ *   npm run demo  -> embedded PostgreSQL + the seven services + built React app
  *   npm run dev   -> same, plus Vite dev server with hot reload
  *   npm run start -> assumes PostgreSQL already exists (DATABASE_URL_* in .env)
  */
@@ -21,11 +21,14 @@ const PORTS = {
   ipn: Number(process.env.IPN_PORT ?? 4100),
   bankA: Number(process.env.BANK_A_PORT ?? 4201),
   bankB: Number(process.env.BANK_B_PORT ?? 4202),
+  bankC: Number(process.env.BANK_C_PORT ?? 4203),
+  bankD: Number(process.env.BANK_D_PORT ?? 4204),
+  bankE: Number(process.env.BANK_E_PORT ?? 4205),
   web: Number(process.env.WEB_PORT ?? 5173),
   postgres: Number(process.env.EMBEDDED_PG_PORT ?? 55432),
 };
 
-const DATABASES = ['transec_central', 'transec_bank_a', 'transec_bank_b', 'transec_ipn'];
+const DATABASES = ['transec_central', 'transec_bank_a', 'transec_bank_b', 'transec_bank_c', 'transec_bank_d', 'transec_bank_e', 'transec_ipn'];
 const children = [];
 let embedded;
 
@@ -101,20 +104,23 @@ function buildWebIfNeeded() {
 async function main() {
   let urls;
   if (noDb) {
-    if (!process.env.DATABASE_URL_CENTRAL || !process.env.DATABASE_URL_BANK_A || !process.env.DATABASE_URL_BANK_B) {
-      console.error('DATABASE_URL_CENTRAL / DATABASE_URL_BANK_A / DATABASE_URL_BANK_B are required with --no-db');
+    if (!process.env.DATABASE_URL_CENTRAL || !process.env.DATABASE_URL_BANK_A || !process.env.DATABASE_URL_BANK_B || !process.env.DATABASE_URL_BANK_C || !process.env.DATABASE_URL_BANK_D || !process.env.DATABASE_URL_BANK_E) {
+      console.error('DATABASE_URL_CENTRAL / DATABASE_URL_BANK_A / DATABASE_URL_BANK_B / DATABASE_URL_BANK_C / DATABASE_URL_BANK_D / DATABASE_URL_BANK_E are required with --no-db');
       process.exit(1);
     }
     urls = {
       central: process.env.DATABASE_URL_CENTRAL,
       bankA: process.env.DATABASE_URL_BANK_A,
       bankB: process.env.DATABASE_URL_BANK_B,
+      bankC: process.env.DATABASE_URL_BANK_C,
+      bankD: process.env.DATABASE_URL_BANK_D,
+      bankE: process.env.DATABASE_URL_BANK_E,
       ipn: process.env.DATABASE_URL_IPN ?? process.env.DATABASE_URL_CENTRAL,
     };
   } else {
     await ensureEmbeddedPostgres();
     const base = `postgres://transec:transec@127.0.0.1:${PORTS.postgres}`;
-    urls = { central: `${base}/transec_central`, bankA: `${base}/transec_bank_a`, bankB: `${base}/transec_bank_b`, ipn: `${base}/transec_ipn` };
+    urls = { central: `${base}/transec_central`, bankA: `${base}/transec_bank_a`, bankB: `${base}/transec_bank_b`, bankC: `${base}/transec_bank_c`, bankD: `${base}/transec_bank_d`, bankE: `${base}/transec_bank_e`, ipn: `${base}/transec_ipn` };
   }
 
   buildWebIfNeeded();
@@ -137,22 +143,46 @@ async function main() {
     DATABASE_URL: urls.bankB,
   }, '\x1b[35m');
 
+  run('bank-c', process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/bank-c/index.ts'], {
+    ...shared,
+    PORT: String(PORTS.bankC),
+    DATABASE_URL: urls.bankC,
+  }, '\x1b[35m');
+
+  run('bank-d', process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/bank-d/index.ts'], {
+    ...shared,
+    PORT: String(PORTS.bankD),
+    DATABASE_URL: urls.bankD,
+  }, '\x1b[35m');
+
+  run('bank-e', process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/bank-e/index.ts'], {
+    ...shared,
+    PORT: String(PORTS.bankE),
+    DATABASE_URL: urls.bankE,
+  }, '\x1b[35m');
+
   run('ipn', process.execPath, ['node_modules/tsx/dist/cli.mjs', 'src/ipn/index.ts'], {
     ...shared,
     PORT: String(PORTS.ipn),
     DATABASE_URL: urls.ipn,
     BANK_A_URL: `http://127.0.0.1:${PORTS.bankA}`,
     BANK_B_URL: `http://127.0.0.1:${PORTS.bankB}`,
+    BANK_C_URL: `http://127.0.0.1:${PORTS.bankC}`,
+    BANK_D_URL: `http://127.0.0.1:${PORTS.bankD}`,
+    BANK_E_URL: `http://127.0.0.1:${PORTS.bankE}`,
   }, '\x1b[33m');
 
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
-      const [a, b, n] = await Promise.all([
+      const [a, b, c, d, e, n] = await Promise.all([
         fetch(`http://127.0.0.1:${PORTS.bankA}/health`),
         fetch(`http://127.0.0.1:${PORTS.bankB}/health`),
+        fetch(`http://127.0.0.1:${PORTS.bankC}/health`),
+        fetch(`http://127.0.0.1:${PORTS.bankD}/health`),
+        fetch(`http://127.0.0.1:${PORTS.bankE}/health`),
         fetch(`http://127.0.0.1:${PORTS.ipn}/health`),
       ]);
-      if (a.ok && b.ok && n.ok) break;
+      if (a.ok && b.ok && c.ok && d.ok && e.ok && n.ok) break;
     } catch {
       /* services are still starting */
     }
@@ -165,6 +195,9 @@ async function main() {
     DATABASE_URL: urls.central,
     BANK_A_URL: `http://127.0.0.1:${PORTS.bankA}`,
     BANK_B_URL: `http://127.0.0.1:${PORTS.bankB}`,
+    BANK_C_URL: `http://127.0.0.1:${PORTS.bankC}`,
+    BANK_D_URL: `http://127.0.0.1:${PORTS.bankD}`,
+    BANK_E_URL: `http://127.0.0.1:${PORTS.bankE}`,
     IPN_URL: `http://127.0.0.1:${PORTS.ipn}`,
     SEED_DEMO: process.env.SEED_DEMO ?? 'true',
     DEMO_MODE: process.env.DEMO_MODE ?? 'true',
@@ -185,8 +218,11 @@ async function main() {
   console.log(`  ipn      ->  http://localhost:${PORTS.ipn}/health`);
   console.log(`  bank A   ->  http://localhost:${PORTS.bankA}/health`);
   console.log(`  bank B   ->  http://localhost:${PORTS.bankB}/health`);
+  console.log(`  bank C   ->  http://localhost:${PORTS.bankC}/health`);
+  console.log(`  bank D   ->  http://localhost:${PORTS.bankD}/health`);
+  console.log(`  bank E   ->  http://localhost:${PORTS.bankE}/health`);
   console.log('');
-  console.log('  demo login: 01000000000 / demo1234');
+  console.log('  demo login: 01000000000 / Fynza#2026');
   console.log('');
 }
 

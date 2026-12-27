@@ -6,10 +6,10 @@
 
 | Method | Path | الوصف | Auth |
 |---|---|---|---|
-| POST | `/api/auth/login` | `{phone, password}` → `{token, user, balance}` | — |
+| POST | `/api/auth/login` | `{phone \| email, password}` → `{token, user, balance}` — the identifier is a mobile number or an email address | — |
 | POST | `/api/auth/logout` | إنهاء الجلسة | Bearer |
 | GET | `/api/me` | بيانات المستخدم + الرصيد + حالة الإيقاف | Bearer |
-| GET | `/api/network` | حالة البنكين والـ IPN وزمن الاستجابة | Bearer |
+| GET | `/api/network` | حالة البنوك والـ IPN وزمن الاستجابة | Bearer |
 | GET | `/api/resolve?phone=` | دليل الشبكة بالرقم | Bearer |
 | GET | `/api/resolve?name=` | بحث بالاسم | Bearer |
 | GET | `/api/beneficiaries` | قائمة المستفيدين | Bearer |
@@ -38,13 +38,13 @@
 
 | Method | Path | الوصف |
 |---|---|---|
-| GET | `/health` | حالة الشبكة + البنكين |
+| GET | `/health` | حالة الشبكة + البنوك الخمسة |
 | POST | `/v1/directory` | تسجيل حساب في دليل الشبكة |
 | GET | `/v1/resolve?phone=` / `?name=` | البحث في الدليل |
 | POST | `/v1/transfers` | تنفيذ تحويل (خصم + إيداع + تسوية) |
 | GET | `/v1/transfers/:reference` | حالة رسالة تحويل |
 
-## بنك (A و B) — 4201 / 4202
+## البنوك (A–E) — 4201–4205
 
 | Method | Path | الوصف |
 |---|---|---|
@@ -52,7 +52,17 @@
 | GET | `/internal/accounts/:acc` | بيانات الحساب والرصيد |
 | GET | `/internal/accounts/:acc/ledger` | دفتر اليومية |
 | GET | `/internal/lookup?phone=` | بحث بالرقم |
-| POST | `/internal/accounts` | إنشاء حساب (تجهيز بيانات) |
+| POST | `/internal/accounts` | إنشاء حساب (تجهيز بيانات) — يبدأ من صفر، والفلوس بتيجي من تحويل من الخزينة |
 | POST | `/internal/debit` | خصم (idempotent) |
 | POST | `/internal/credit` | إيداع (idempotent) |
 | POST | `/internal/reverse` | عكس خصم |
+
+## الرصيد والخزينة
+
+مفيش عمود رصيد في أي مكان: رصيد الحساب هو مجموع قيود دفتر اليومية بتاعه
+(الإيداع وعكس الخصم بالموجب، والخصم بالسالب). أي فلوس بتدخل حساب جديد
+بتيجي من **حساب الخزينة** (`900000000001` في Nile Bank) كتحويل حقيقي
+(خصم من الخزينة + إيداع في الحساب) وبيتسجّل في سجل التحويلات: مكافأة
+الترحيب 1,000 جنيه عند التسجيل، و500 جنيه رصيد افتتاحي لكل حساب عرض.
+الخزينة نفسها اتموّلت مرة واحدة بقيد افتتاحي، ومش مسجّلة في دليل الشبكة
+فمحدش يقدر يحوّل لها من التطبيق.
