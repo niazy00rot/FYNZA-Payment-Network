@@ -9,7 +9,9 @@ import Transfer from './pages/Transfer';
 import Beneficiaries from './pages/Beneficiaries';
 import History from './pages/History';
 import Register from './pages/Register';
+import Forgot from './pages/Forgot';
 import OtpChallenge from './pages/OtpChallenge';
+import Password from './pages/Password';
 import AdminUsers from './pages/AdminUsers';
 import AdminLogs from './pages/AdminLogs';
 import AdminTransfers from './pages/AdminTransfers';
@@ -27,6 +29,7 @@ createRoot(document.getElementById('root')).render(
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/forgot" element={<Forgot />} />
         <Route path="/verify" element={<OtpChallenge />} />
         <Route element={<AppLayout />}>
           <Route path="/" element={<Home />} />
@@ -35,6 +38,7 @@ createRoot(document.getElementById('root')).render(
           <Route path="/history" element={<History />} />
           <Route path="/identity" element={<Identity />} />
           <Route path="/sessions" element={<Sessions />} />
+          <Route path="/password" element={<Password />} />
           <Route path="/deposit" element={<Cash mode="deposit" />} />
           <Route path="/withdraw" element={<Cash mode="withdraw" />} />
           <Route path="/receive" element={<Receive />} />

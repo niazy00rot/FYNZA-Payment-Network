@@ -10,7 +10,7 @@ interface Transport {
   send(message: { to: string; subject: string; text: string }): Promise<void>;
 }
 
-export const OTP_PURPOSES = { transfer: 'transfer_confirm', limit: 'limit_change' } as const;
+export const OTP_PURPOSES = { transfer: 'transfer_confirm', limit: 'limit_change', reset: 'reset_password' } as const;
 
 export function effectiveLimitMinor(user: { phone: string; transfer_limit_minor?: number | string | null }): number {
   if (user.transfer_limit_minor != null) return Number(user.transfer_limit_minor);
@@ -68,7 +68,12 @@ export async function issueCode(
     expiresAt,
     user.id,
   ]);
-  const label = purpose === OTP_PURPOSES.limit ? 'change your daily transfer limit' : 'confirm a new recipient';
+  const label =
+    purpose === OTP_PURPOSES.limit
+      ? 'change your daily transfer limit'
+      : purpose === OTP_PURPOSES.reset
+        ? 'reset your password'
+        : 'confirm a new recipient';
   await transport.send({
     to: user.email,
     subject: `Your FYNZA code to ${label}`,

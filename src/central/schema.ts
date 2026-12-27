@@ -196,3 +196,77 @@ create table if not exists security_alerts (
 create index if not exists security_alerts_user_idx on security_alerts (user_id, created_at desc);
 create index if not exists security_alerts_status_idx on security_alerts (status, created_at desc);
 `;
+
+export const IDENTITY_SCHEMA = `
+create table if not exists identity_documents (
+  id              text primary key,
+  user_id         text not null,
+  account_number  text,
+  storage_key     text,
+  national_id     text,
+  name_normalized text,
+  birth_date      text,
+  engine          text,
+  created_at      timestamptz not null default now()
+);
+alter table identity_documents add column if not exists document_like boolean not null default false;
+create index if not exists identity_documents_national_idx on identity_documents (national_id);
+create index if not exists identity_documents_name_idx on identity_documents (name_normalized, birth_date);
+
+create table if not exists admin_alerts (
+  id                          text primary key,
+  kind                        text not null,
+  severity                    text not null default 'high',
+  user_id                     text,
+  account_number              text,
+  counterpart_user_id         text,
+  counterpart_account_number  text,
+  matching_fields             text[] not null default '{}',
+  detail                      jsonb not null default '{}'::jsonb,
+  status                      text not null default 'open',
+  created_at                  timestamptz not null default now(),
+  acknowledged_at             timestamptz
+);
+create index if not exists admin_alerts_status_idx on admin_alerts (status, created_at desc);
+
+do $$ begin
+  create unique index if not exists users_email_unique on users (lower(email)) where email is not null;
+exception when others then null; end $$;
+-- Test data only. Accounts flagged is_test_data have the code they were issued
+-- recorded server-side so the automated suite can finish a code flow. There is
+-- no route, no admin screen and no way to read it for a real account; the code
+-- still verifies against the same hash as every other account.
+alter table users add column if not exists is_test_data boolean not null default false;
+
+create table if not exists qa_code_capture (
+  id          text primary key,
+  user_id     text,
+  phone       text not null,
+  purpose     text not null,
+  code        text not null,
+  created_at  timestamptz not null default now()
+);
+create index if not exists qa_code_capture_phone_idx on qa_code_capture (phone, created_at desc);
+
+-- ---------------------------------------------------------------- cards
+-- One active card per account. The service refuses a second card long before
+-- this index could ever be needed; it is the last line of defence.
+create table if not exists cards (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  holder_name text not null,
+  brand       text not null default 'unknown',
+  last4       text not null,
+  exp_month   int,
+  exp_year    int,
+  status      text not null default 'active' check (status in ('active','retired','blocked')),
+  created_at  timestamptz not null default now(),
+  retired_at  timestamptz
+);
+create unique index if not exists cards_one_active_per_account on cards (user_id) where status = 'active';
+
+-- Account review: set when something needs an operator's eyes (a second card).
+alter table users add column if not exists review_state text not null default 'clear';
+alter table users add column if not exists review_reason text;
+alter table users add column if not exists review_since timestamptz;
+`;

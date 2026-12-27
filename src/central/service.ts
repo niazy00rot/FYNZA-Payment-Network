@@ -3,7 +3,7 @@ import { createPool, migrate, waitForDatabase } from '../shared/db';
 import { createLogger } from '../shared/logger';
 import { createCentralApp, closeCentralEvents } from './app';
 import { NetworkClient } from './bankClient';
-import { CENTRAL_SCHEMA, CENTRAL_SCHEMA_EXT } from './schema';
+import { CENTRAL_SCHEMA, CENTRAL_SCHEMA_EXT, IDENTITY_SCHEMA } from './schema';
 import { seedAdmin, seedCustomers } from './seed';
 import type { BankId } from '../shared/config';
 import { BANKS, BANK_IDS } from '../shared/config';
@@ -40,6 +40,7 @@ export async function startCentral(overrides: CentralStartOptions = {}): Promise
   await waitForDatabase(pool);
   await migrate(pool, 'central', CENTRAL_SCHEMA, logger);
   await migrate(pool, 'central-ext', CENTRAL_SCHEMA_EXT, logger);
+  await migrate(pool, 'central-identity', IDENTITY_SCHEMA, logger);
 
   const network = new NetworkClient(bankUrls, ipnUrl, internalKey);
   // The admin comes first: funding the treasury is recorded under the

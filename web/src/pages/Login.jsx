@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
-import AuthShell from '../components/AuthShell';
+import LoginShell from '../components/LoginShell';
 import { Spinner } from '../components/ui';
 
 export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
   const handed = location.state ?? {};
+  const [notice, setNotice] = useState(handed.notice ?? null);
   const [username, setUsername] = useState(String(handed.phone ?? ''));
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
@@ -15,7 +16,6 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [lockedFor, setLockedFor] = useState(0);
   const [needsVerification, setNeedsVerification] = useState(false);
-  const [notice, setNotice] = useState(handed.notice ?? null);
 
   useEffect(() => {
     if (!lockedFor) return undefined;
@@ -35,8 +35,8 @@ export default function Login() {
     event.preventDefault();
     setTouched(true);
     setError(null);
-    setNeedsVerification(false);
     setNotice(null);
+    setNeedsVerification(false);
     if (!identifierOk || !passwordOk) return;
     setBusy(true);
     try {
@@ -44,12 +44,13 @@ export default function Login() {
       navigate(result?.user?.role === 'admin' ? '/admin/users' : '/', { replace: true });
     } catch (err) {
       const known = {
-        ACCOUNT_SUSPENDED: 'This account is suspended. Contact the bank to restore it.',
-        ACCOUNT_DELETED: 'This account has been closed. Open a new account to continue.',
+        ACCOUNT_SUSPENDED: 'This account is suspended. Contact the bank.',
+        ACCOUNT_DELETED: 'This account has been closed.',
+        EMAIL_NOT_VERIFIED: 'Verify the email address on this account before signing in.',
       };
       if (err.code === 'EMAIL_NOT_VERIFIED') {
         setNeedsVerification(true);
-        setError('This account has not confirmed its email address yet. Confirm it, then sign in.');
+        setError(known.EMAIL_NOT_VERIFIED);
         return;
       }
       if (err.code === 'ACCOUNT_LOCKED') {
@@ -71,65 +72,74 @@ export default function Login() {
         );
         return;
       }
-      setError(known[err.code] ?? 'Could not reach the server. Check your connection and try again.');
+      setError(known[err.code] ?? 'Could not reach the server. Try again.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <AuthShell
+    <LoginShell
       title="Sign in"
-      subtitle="Your mobile number or email address is the account. Enter it with the password you set at registration."
-      footer={<>No account yet? <Link to="/register" className="font-semibold text-brand">Open one in a minute</Link></>}
+      subtitle="Your mobile number or email address is the account. Use the password you chose when you opened it."
+      footer={<>No account yet? <Link to="/register" className="font-semibold text-white underline decoration-success decoration-2 underline-offset-4">Open one</Link></>}
     >
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form onSubmit={submit} className="space-y-7" noValidate>
         {notice ? (
-          <p className="rounded-xl bg-success-soft px-3 py-2 text-[12.5px] text-success">{notice}</p>
+          <p className="text-[14px] leading-relaxed text-success">{notice}</p>
         ) : null}
         <div>
-          <label className="label" htmlFor="username">Mobile number or email</label>
+          <label className="mb-2 block text-[13px] font-semibold uppercase tracking-[.12em] text-white/45" htmlFor="username">Mobile number or email</label>
           <input
             id="username"
-            className={`input ${touched && !identifierOk ? 'border-danger' : ''}`}
+            className={`field-line ${touched && !identifierOk ? 'border-b-danger' : ''}`}
+            inputMode={isEmail ? 'email' : 'numeric'}
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             autoComplete="username"
             autoFocus={!handed.phone}
           />
-          {touched && !identifierOk ? <p className="mt-1 text-[11.5px] text-danger">Enter the mobile number or email address on the account.</p> : null}
+          {touched && !identifierOk ? <p className="mt-2 text-[13px] text-danger">Enter the mobile number or email address on the account.</p> : null}
         </div>
         <div>
-          <label className="label" htmlFor="password">Password</label>
+          <div className="mb-2 flex items-baseline justify-between">
+            <label className="block text-[13px] font-semibold uppercase tracking-[.12em] text-white/45" htmlFor="password">Password</label>
+            <Link to="/forgot" className="text-[12.5px] text-white/55 underline decoration-white/25 underline-offset-4 hover:text-white">Forgot password?</Link>
+          </div>
           <input
             id="password"
             type="password"
-            className={`input ${touched && !passwordOk ? 'border-danger' : ''}`}
+            className={`field-line ${touched && !passwordOk ? 'border-b-danger' : ''}`}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password"
             autoFocus={Boolean(handed.phone)}
           />
-          {touched && !passwordOk ? <p className="mt-1 text-[11.5px] text-danger">Enter your password.</p> : null}
+          {touched && !passwordOk ? <p className="mt-2 text-[13px] text-danger">Enter your password.</p> : null}
         </div>
         {error ? (
-          <p className="rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
-            {error}
-            {lockedFor > 0 ? <> Try again in <span className="num font-semibold">{clock(lockedFor)}</span>.</> : null}
-          </p>
+          <div className="text-[14px] leading-relaxed text-danger">
+            <p>
+              {error}
+              {lockedFor > 0 ? <> Try again in <span className="num font-semibold">{clock(lockedFor)}</span>.</> : null}
+            </p>
+            {needsVerification ? (
+              <p className="mt-2">
+                <Link
+                  to={isEmail ? '/verify' : `/verify?phone=${encodeURIComponent(username.replace(/[\s+]/g, ''))}`}
+                  className="font-semibold text-white underline decoration-success decoration-2 underline-offset-4"
+                >
+                  Send a new code and verify this account
+                </Link>
+              </p>
+            ) : null}
+          </div>
         ) : null}
-        {needsVerification ? (
-          <p className="text-[12.5px]">
-            <Link to={isEmail ? '/verify' : `/verify?phone=${encodeURIComponent(username.replace(/[\s+]/g, ''))}`} className="font-semibold text-brand">
-              Confirm the email on this account
-            </Link>
-          </p>
-        ) : null}
-        <button className="btn btn-primary w-full" disabled={busy || lockedFor > 0}>
+        <button className="mt-2 w-full rounded-xl bg-brand px-6 py-4 text-[17px] font-bold text-white transition hover:brightness-110 disabled:opacity-60" disabled={busy || lockedFor > 0}>
           {busy ? <Spinner /> : lockedFor > 0 ? `Locked · ${clock(lockedFor)}` : 'Sign in'}
         </button>
       </form>
 
-    </AuthShell>
+    </LoginShell>
   );
 }

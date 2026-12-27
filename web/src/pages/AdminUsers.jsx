@@ -9,6 +9,7 @@ const emptyForm = { fullName: '', phone: '', email: '', password: '', bankId: 'b
 export default function AdminUsers() {
   const [users, setUsers] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [identityAlerts, setIdentityAlerts] = useState([]);
   const [overview, setOverview] = useState(null);
   const [search, setSearch] = useState('');
   const [form, setForm] = useState(emptyForm);
@@ -23,6 +24,7 @@ export default function AdminUsers() {
       setUsers(list.users);
       setOverview(stats);
       setAlerts(queue.alerts ?? []);
+      setIdentityAlerts(queue.identityAlerts ?? []);
     } catch (err) {
       setError(err.code === 'FORBIDDEN' ? 'This account is not an administrator.' : 'Could not load users.');
     }
@@ -76,6 +78,17 @@ export default function AdminUsers() {
       await load();
     } catch (err) {
       setError(err.body?.message ?? 'Could not release the review.');
+    }
+  };
+
+  const acknowledge = async (alert) => {
+    setError(null);
+    try {
+      await adminApi.acknowledgeAlert(alert.id);
+      setNotice(`Identity alert closed for ${alert.userName ?? alert.accountNumber}. The account lock stays until the operator clears it.`);
+      await load();
+    } catch (err) {
+      setError(err.body?.message ?? 'Could not close the alert.');
     }
   };
 
@@ -141,6 +154,35 @@ export default function AdminUsers() {
                 <span className="flex items-center gap-2">
                   <span className="text-[11.5px] text-muted">{new Date(alert.createdAt).toLocaleString()}</span>
                   <button className="rounded-lg border border-line px-2 py-1 text-[11.5px] dark:border-white/10" onClick={() => release(alert)}>Release</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {identityAlerts.length > 0 && (
+        <section className="rounded-2xl border border-danger/30 bg-danger-soft/40 p-4 dark:bg-danger/10">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[14px] font-semibold text-danger">Identity duplicates</h2>
+              <p className="text-[12px] text-muted">The same national ID number, or the same name and date of birth, on two accounts. The newer account is locked and cannot move money.</p>
+            </div>
+            <span className="chip bg-danger-soft text-danger">{identityAlerts.length}</span>
+          </div>
+          <ul className="mt-3 space-y-2">
+            {identityAlerts.map((alert) => (
+              <li key={alert.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-[12.5px] dark:bg-[#0b1226]">
+                <span>
+                  <span className="font-semibold">{alert.userName ?? alert.userId}</span>
+                  <span className="num ms-2 text-muted">{alert.userPhone ?? alert.accountNumber}</span>
+                  <span className="ms-2 chip bg-canvas text-muted">{alert.kind === 'IDENTITY_DUPLICATE' ? 'duplicate identity' : 'name overlap'}</span>
+                  {alert.counterpartName ? <span className="ms-2 text-muted">matches {alert.counterpartName} · {alert.counterpartAccountNumber}</span> : null}
+                  {alert.matchingFields?.length ? <span className="ms-2 text-muted">({alert.matchingFields.join(', ')})</span> : null}
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className="text-[11.5px] text-muted">{new Date(alert.createdAt).toLocaleString()}</span>
+                  <button className="rounded-lg border border-line px-2 py-1 text-[11.5px] dark:border-white/10" onClick={() => acknowledge(alert)}>Acknowledge</button>
                 </span>
               </li>
             ))}

@@ -199,8 +199,30 @@ export function createAdminRouter({ pool, logger, network, requireUser, requireA
   /** The operator's queue: every account that was put into review, with the attempt behind it. */
   router.get('/api/admin/alerts', requireUser, requireAdmin, async (_req, res, next) => {
     try {
-      const rows = await openSecurityAlerts(pool);
-      res.json({ alerts: rows.map(securityAlertDto), total: rows.length });
+      const [rows, identity] = await Promise.all([openSecurityAlerts(pool), repo.listAdminAlerts(pool, 'open')]);
+      res.json({ alerts: rows.map(securityAlertDto), total: rows.length, identityAlerts: identity });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Identity duplicates are acknowledged one by one; the lock stays until the operator clears it. */
+  router.post('/api/admin/alerts/:id/ack', requireUser, requireAdmin, async (req: any, res, next) => {
+    try {
+      const ok = await repo.ackAdminAlert(pool, req.params.id);
+      if (!ok) {
+        res.status(404).json({ code: 'ALERT_NOT_FOUND', message: 'No such alert.' });
+        return;
+      }
+      await audit(pool, logger, {
+        action: 'ADMIN_REVIEW_RELEASED',
+        actorUserId: req.user?.id,
+        actorPhone: req.user?.phone,
+        actorRole: 'admin',
+        subject: req.params.id,
+        detail: { kind: 'IDENTITY_ALERT_ACK' },
+      });
+      res.json({ ok: true });
     } catch (err) {
       next(err);
     }

@@ -94,6 +94,16 @@ function maskEmail(email: string | null | undefined): string | null {
   return `${name.slice(0, 2)}${'*'.repeat(Math.max(1, name.length - 2))}@${domain}`;
 }
 
+async function resolveIdentifier(pool: Pool, raw: string): Promise<UserRow | null> {
+  const value = raw.replace(/\s/g, '');
+  if (!/^[0-9]{6,24}$/.test(value)) return null;
+  if (/^01[0-9]{9}$/.test(value)) {
+    const byPhone = await repo.findUserByPhone(pool, value);
+    if (byPhone) return byPhone;
+  }
+  return repo.findUserByAccount(pool, value);
+}
+
 const transferSchema = z
   .object({
     amount: z.number().positive(),
@@ -121,6 +131,9 @@ export function createCentralApp(options: CentralOptions): express.Express {
   const fraud: FraudEngine = createFraudEngine({ recentRecipients: (account, since) => repo.recentRecipients(pool, account, since) });
 
   app.disable('x-powered-by');
+  // The identity route carries a photo as base64, so it gets its own, larger body
+  // limit. Everything else stays small: no other route needs more than 128 kb.
+  app.use('/api/identity/verify', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '128kb' }));
   app.use((req, _res, next) => {
     if (req.path.startsWith('/api/') && !req.path.startsWith('/api/events')) {
@@ -391,6 +404,94 @@ export function createCentralApp(options: CentralOptions): express.Express {
     }
   });
 
+  // ---------------------------------------------------------------- password reset
+  // One answer for every request: whether a number has an account is never revealed.
+  const RESET_PURPOSE = OTP_PURPOSES.reset;
+  const forgotAnswer = (expiresInSeconds: number) => ({
+    sent: true,
+    expiresInSeconds,
+    message: 'If that account number exists, a code is on its way to the email on the account.',
+  });
+
+  app.post('/api/auth/forgot', async (req, res, next) => {
+    try {
+      const body = z
+        .object({ accountNumber: z.string().min(6).max(24).optional(), identifier: z.string().min(6).max(24).optional() })
+        .parse(req.body);
+      const accountNumber = (body.identifier ?? body.accountNumber ?? '').replace(/\s/g, '');
+      const user = await resolveIdentifier(pool, accountNumber);
+      if (!user || !user.email) {
+        await audit(pool, logger, {
+          action: 'PASSWORD_RESET_REQUESTED',
+          actorRole: 'anonymous',
+          subject: accountNumber,
+          outcome: 'denied',
+          detail: { reason: user ? 'NO_EMAIL_ON_ACCOUNT' : 'NO_ACCOUNT' },
+          ip: req.ip ?? null,
+        });
+        res.json(forgotAnswer(300));
+        return;
+      }
+      const issued = await issueCode({ pool, logger, transport: mailTransport }, user, RESET_PURPOSE);
+      await audit(pool, logger, {
+        action: 'PASSWORD_RESET_REQUESTED',
+        actorUserId: user.id,
+        actorPhone: user.phone,
+        actorRole: 'anonymous',
+        subject: accountNumber,
+        detail: { issued: issued.ok, reason: issued.ok ? undefined : issued.code },
+        ip: req.ip ?? null,
+      });
+      // Once a code has really been issued the screen may say which mailbox it
+      // went to, masked, so the user can recognise their own address. Nothing
+      // about the account is revealed before that point.
+      res.json(
+        issued.ok
+          ? { ...forgotAnswer(issued.expiresInSeconds), email: maskEmail(user.email ?? '') }
+          : forgotAnswer(300),
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/reset', async (req, res, next) => {
+    try {
+      const body = z
+        .object({
+          accountNumber: z.string().min(6).max(24).optional(),
+          identifier: z.string().min(6).max(24).optional(),
+          code: z.string().regex(/^\d{6}$/),
+          password: z.string().min(8).max(128),
+        })
+        .parse(req.body);
+      const accountNumber = (body.identifier ?? body.accountNumber ?? '').replace(/\s/g, '');
+      const user = await resolveIdentifier(pool, accountNumber);
+      if (!user) {
+        res.status(400).json({ code: 'OTP_INVALID', message: 'That code is not correct.' });
+        return;
+      }
+      const check = await verifyCode({ pool }, user, RESET_PURPOSE, body.code);
+      if (!check.ok) {
+        res.status(check.status).json({ code: check.code, message: check.message });
+        return;
+      }
+      await pool.query(`update users set password_hash = $2 where id = $1`, [user.id, hashPassword(body.password)]);
+      const ended = await repo.deleteAllSessions(pool, user.id);
+      await audit(pool, logger, {
+        action: 'PASSWORD_RESET',
+        actorUserId: user.id,
+        actorPhone: user.phone,
+        subject: accountNumber,
+        detail: { sessionsEnded: ended },
+        ip: req.ip ?? null,
+      });
+      res.json({ ok: true, sessionsEnded: ended });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/auth/logout', requireUser, async (req: AuthedRequest, res) => {
     if (req.token) await repo.deleteSession(pool, req.token);
     await audit(pool, logger, {
@@ -400,6 +501,80 @@ export function createCentralApp(options: CentralOptions): express.Express {
       actorRole: req.user?.role ?? 'user',
     });
     res.json({ ok: true });
+  });
+
+  // --------------------------------------------------------- password change
+  // A signed-in customer proves the password they have, then sets a new one. The
+  // rules are the registration rules, and every other session ends with the
+  // change: taking a password back from a device you no longer hold is the whole
+  // point of this screen.
+  const changePasswordSchema = z.object({
+    currentPassword: z.string().min(1).max(128),
+    newPassword: z.string().min(8).max(128),
+  });
+
+  /** Mirrors web/src/lib/password.js: eight characters, and a capital or a digit. */
+  const breaksPasswordRule = (value: string): boolean => {
+    const hasCase = /[a-z]/.test(value) && /[A-Z]/.test(value);
+    return value.length < 8 || !(hasCase || /\d/.test(value));
+  };
+
+  app.post('/api/me/password', requireUser, async (req: AuthedRequest, res) => {
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ code: 'PASSWORD_RULE' });
+      return;
+    }
+    const user = req.user!;
+    const { currentPassword, newPassword } = parsed.data;
+    const refuse = async (code: string) => {
+      await audit(pool, logger, {
+        action: 'PASSWORD_CHANGED',
+        actorUserId: user.id,
+        actorPhone: user.phone,
+        actorRole: user.role,
+        subject: user.account_number,
+        outcome: 'denied',
+        detail: { reason: code },
+        ip: req.ip ?? null,
+      });
+      res.status(400).json({ code });
+    };
+    // A session that was stolen should not also be a free password oracle.
+    const denials = await pool.query<{ count: string }>(
+      `select count(*)::text as count from audit_log
+        where actor_user_id = $1 and action = 'PASSWORD_CHANGED' and outcome = 'denied'
+          and ts > now() - interval '15 minutes'`,
+      [user.id],
+    );
+    if (Number(denials.rows[0]?.count ?? 0) >= 5) {
+      res.status(429).json({ code: 'PASSWORD_ATTEMPTS', retryAfterSeconds: 900 });
+      return;
+    }
+    if (!verifyPassword(currentPassword, user.password_hash)) {
+      await refuse('PASSWORD_CURRENT_INVALID');
+      return;
+    }
+    if (verifyPassword(newPassword, user.password_hash)) {
+      await refuse('PASSWORD_UNCHANGED');
+      return;
+    }
+    if (breaksPasswordRule(newPassword)) {
+      await refuse('PASSWORD_TOO_WEAK');
+      return;
+    }
+    await pool.query(`update users set password_hash = $2 where id = $1`, [user.id, hashPassword(newPassword)]);
+    const ended = req.token ? await repo.deleteOtherSessions(pool, user.id, req.token) : 0;
+    await audit(pool, logger, {
+      action: 'PASSWORD_CHANGED',
+      actorUserId: user.id,
+      actorPhone: user.phone,
+      actorRole: user.role,
+      subject: user.account_number,
+      detail: { sessionsEnded: ended },
+      ip: req.ip ?? null,
+    });
+    res.json({ ok: true, sessionsEnded: ended });
   });
 
   // ---------------------------------------------------------------- profile
@@ -1342,6 +1517,85 @@ export function createCentralApp(options: CentralOptions): express.Express {
         return;
       }
       const verdict = await verifyIdentityDocument(logger, { userId: user.id, bytes, contentType: body.contentType });
+      const identity = verdict.identity ?? { nationalId: null, nameNormalized: null, birthDate: null };
+
+      // One identity, one account. The strongest identifier wins: a national ID
+      // number is the same person; a name plus a date of birth only counts when
+      // both match; a name on its own never locks an account.
+      const matches =
+        verdict.documentLike && (identity.nationalId || (identity.nameNormalized && identity.birthDate))
+          ? await repo.findIdentityMatches(pool, { userId: user.id, ...identity })
+          : [];
+      const matchingFields = matches.length ? (identity.nationalId ? ['national ID number'] : ['name', 'date of birth']) : [];
+      let locked = false;
+      let duplicate: Record<string, unknown> | null = null;
+      if (matches.length) {
+        const other = matches[0];
+        await repo.setUserStatus(pool, user.id, 'locked');
+        locked = true;
+        duplicate = {
+          accountNumber: other.accountNumber,
+          phone: other.phone,
+          fullName: other.fullName,
+          matchingFields,
+          nationalId: identity.nationalId,
+        };
+        await repo.createAdminAlert(pool, {
+          id: newId('alt'),
+          kind: 'IDENTITY_DUPLICATE',
+          severity: 'high',
+          userId: user.id,
+          accountNumber: user.account_number ?? null,
+          counterpartUserId: other.userId,
+          counterpartAccountNumber: other.accountNumber ?? null,
+          matchingFields,
+          detail: {
+            nationalId: identity.nationalId,
+            name: identity.nameNormalized,
+            birthDate: identity.birthDate,
+            lockedAccount: user.phone,
+            firstAccount: other.phone,
+          },
+        });
+        await audit(pool, logger, {
+          action: 'IDENTITY_DUPLICATE_LOCKED',
+          actorUserId: user.id,
+          actorPhone: user.phone,
+          actorRole: user.role,
+          subject: other.accountNumber ?? other.phone,
+          outcome: 'denied',
+          detail: { matchingFields, nationalId: identity.nationalId, name: identity.nameNormalized, birthDate: identity.birthDate, lockedAccount: user.account_number, otherAccount: other.accountNumber },
+        });
+      } else if (verdict.documentLike && identity.nameNormalized) {
+        // Same name, no matching number: an operator should look, nobody is locked.
+        const overlaps = await repo.findNameOverlaps(pool, { userId: user.id, nameNormalized: identity.nameNormalized });
+        if (overlaps.length) {
+          await repo.createAdminAlert(pool, {
+            id: newId('alt'),
+            kind: 'IDENTITY_NAME_OVERLAP',
+            severity: 'medium',
+            userId: user.id,
+            accountNumber: user.account_number ?? null,
+            counterpartUserId: overlaps[0].userId,
+            counterpartAccountNumber: overlaps[0].accountNumber ?? null,
+            matchingFields: ['name'],
+            detail: { name: identity.nameNormalized, birthDate: identity.birthDate, otherBirthDate: overlaps[0].birthDate },
+          });
+        }
+      }
+
+      await repo.insertIdentityDocument(pool, {
+        id: newId('idn'),
+        userId: user.id,
+        accountNumber: user.account_number ?? null,
+        storageKey: verdict.key,
+        nationalId: identity.nationalId,
+        nameNormalized: identity.nameNormalized,
+        birthDate: identity.birthDate,
+        engine: verdict.engine,
+        documentLike: verdict.documentLike,
+      });
+
       await audit(pool, logger, {
         action: 'IDENTITY_CHECKED',
         actorUserId: user.id,
@@ -1349,9 +1603,16 @@ export function createCentralApp(options: CentralOptions): express.Express {
         actorRole: user.role,
         subject: verdict.key ?? 'identity',
         outcome: verdict.documentLike ? 'ok' : 'denied',
-        detail: { engine: verdict.engine, textLines: verdict.textLines, faces: verdict.faces, stored: verdict.stored },
+        detail: {
+          engine: verdict.engine,
+          textLines: verdict.textLines,
+          faces: verdict.faces,
+          stored: verdict.stored,
+          nationalIdRead: Boolean(identity.nationalId),
+          locked,
+        },
       });
-      res.json({ verification: verdict, storageAvailable: identityStorageAvailable() });
+      res.json({ verification: { ...verdict, locked, duplicate }, storageAvailable: identityStorageAvailable() });
     } catch (err) {
       next(err);
     }

@@ -17,6 +17,11 @@ export const REASONS = {
   FRAUD_SUSPECTED: 'FRAUD_SUSPECTED',
   ACCOUNT_FLAGGED: 'ACCOUNT_FLAGGED',
   DAILY_LIMIT_EXCEEDED: 'DAILY_LIMIT_EXCEEDED',
+  ACCOUNT_LOCKED: 'ACCOUNT_LOCKED',
+  IDENTITY_REQUIRED: 'IDENTITY_REQUIRED',
+  OTP_INVALID: 'OTP_INVALID',
+  OTP_EXPIRED: 'OTP_EXPIRED',
+  SELF_TRANSFER: 'SELF_TRANSFER',
 };
 
 export const REASON_TEXT = {
@@ -26,7 +31,26 @@ export const REASON_TEXT = {
   FRAUD_SUSPECTED: 'Transfer rejected: this account sent money to more than one recipient in a short window. That is the pattern of an account takeover, and the account has been flagged for review.',
   ACCOUNT_FLAGGED: 'This account is under security review. Transfers are blocked until the review is complete.',
   DAILY_LIMIT_EXCEEDED: 'This transfer is more than the allowance left for today.',
+  ACCOUNT_LOCKED: 'This account is locked: the identity document on it matches another account. Contact support to resolve it.',
+  IDENTITY_REQUIRED: 'Confirm your identity before sending to a new recipient. One document and a photo of yourself, then this transfer goes through.',
+  OTP_INVALID: 'That code is not correct. Check the email and enter it again.',
+  OTP_EXPIRED: 'That code has expired. Ask for a new one.',
+  SELF_TRANSFER: 'That is your own account. Choose a different recipient.',
 };
+
+export const IDENTITY_ERROR_TEXT = {
+  IMAGE_TOO_LARGE: 'That photo is too large. Keep it under 5 MB and take it again.',
+  INVALID_REQUEST: 'The photo could not be read. Choose a JPEG or PNG and try again.',
+  UNAUTHORIZED: 'Your session ended. Sign in again and run the check.',
+  INTERNAL_ERROR: 'The check did not finish. Nothing was saved on your account. Try again.',
+  HTTP_413: 'That photo is too large. Keep it under 5 MB and take it again.',
+  HTTP_401: 'Your session ended. Sign in again and run the check.',
+  HTTP_500: 'The check did not finish. Nothing was saved on your account. Try again.',
+};
+
+export function identityErrorText(error) {
+  return IDENTITY_ERROR_TEXT[error?.code] ?? 'The check did not finish. Try again in a moment.';
+}
 
 export function getMode() {
   if (import.meta.env.VITE_MOCK === 'true') return 'mock';
@@ -142,6 +166,9 @@ function mockSession() {
 
 /* ------------------------------------------------------------------ public API */
 export const api = {
+  forgotPassword: (identifier) => request('/api/auth/forgot', { method: 'POST', body: { identifier } }),
+  resetPassword: ({ identifier, code, password }) => request('/api/auth/reset', { method: 'POST', body: { identifier, code, password } }),
+
   async login({ username, password }) {
     if (getMode() === 'mock') {
       await wait(400);
@@ -449,6 +476,10 @@ export const api = {
     return request(`/api/me/sessions/${encodeURIComponent(id)}/end`, { method: 'POST' });
   },
 
+  async changePassword({ currentPassword, newPassword }) {
+    return request('/api/me/password', { method: 'POST', body: { currentPassword, newPassword } });
+  },
+
   async endOtherSessions() {
     return request('/api/me/sessions/end-others', { method: 'POST' });
   },
@@ -529,6 +560,7 @@ function query(params) {
 export const adminApi = {
   overview: () => request('/api/admin/overview'),
   alerts: () => request('/api/admin/alerts'),
+  acknowledgeAlert: (id) => request(`/api/admin/alerts/${id}/ack`, { method: 'POST' }),
   releaseReview: (id) => request(`/api/admin/users/${id}/review`, { method: 'POST', body: { action: 'release' } }),
   users: (q = '') => request(`/api/admin/users${query({ q })}`),
   createUser: (payload) => request('/api/admin/users', { method: 'POST', body: payload }),

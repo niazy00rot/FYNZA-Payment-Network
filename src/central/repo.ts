@@ -522,6 +522,11 @@ export async function deleteSessionByToken(pool: Pool, userId: string, token: st
   return (result.rowCount ?? 0) > 0;
 }
 
+export async function deleteAllSessions(pool: Pool, userId: string): Promise<number> {
+  const result = await pool.query(`delete from sessions where user_id = $1`, [userId]);
+  return result.rowCount ?? 0;
+}
+
 export async function deleteOtherSessions(pool: Pool, userId: string, keepToken: string): Promise<number> {
   const result = await pool.query(`delete from sessions where user_id = $1 and token <> $2`, [userId, keepToken]);
   return result.rowCount ?? 0;
@@ -544,4 +549,167 @@ export async function listReconciliationRuns(pool: Pool, limit = 30) {
     [limit],
   );
   return rows;
+}
+
+/* ------------------------------------------------------------ mule controls */
+
+export interface IdentityDocumentInput {
+  id: string;
+  userId: string;
+  accountNumber: string | null;
+  storageKey: string | null;
+  nationalId: string | null;
+  nameNormalized: string | null;
+  birthDate: string | null;
+  engine: string;
+  documentLike?: boolean;
+}
+
+export interface IdentityMatchRow {
+  userId: string;
+  accountNumber: string | null;
+  phone: string;
+  fullName: string;
+  nationalId: string | null;
+  nameNormalized: string | null;
+  birthDate: string | null;
+}
+
+export async function insertIdentityDocument(pool: Pool, input: IdentityDocumentInput): Promise<void> {
+  await pool.query(
+    `insert into identity_documents (id, user_id, account_number, storage_key, national_id, name_normalized, birth_date, engine, document_like)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [input.id, input.userId, input.accountNumber, input.storageKey, input.nationalId, input.nameNormalized, input.birthDate, input.engine, input.documentLike ?? false],
+  );
+}
+
+/**
+ * Two rules, strongest first: the same national ID number on two accounts is the
+ * same person; a name plus a date of birth is only treated as the same person
+ * when both match. A name on its own never locks anything.
+ */
+export async function findIdentityMatches(
+  pool: Pool,
+  input: { userId: string; nationalId: string | null; nameNormalized: string | null; birthDate: string | null },
+): Promise<IdentityMatchRow[]> {
+  const res = await pool.query(
+    `select d.user_id, d.account_number, d.national_id, d.name_normalized, d.birth_date, u.phone, u.full_name
+       from identity_documents d join users u on u.id = d.user_id
+      where d.user_id <> $1
+        and ( ($2::text is not null and d.national_id = $2)
+           or ($3::text is not null and $4::text is not null and d.name_normalized = $3 and d.birth_date = $4) )
+      order by d.created_at desc
+      limit 5`,
+    [input.userId, input.nationalId, input.nameNormalized, input.birthDate],
+  );
+  return res.rows.map((r: any) => ({
+    userId: r.user_id,
+    accountNumber: r.account_number,
+    phone: r.phone,
+    fullName: r.full_name,
+    nationalId: r.national_id,
+    nameNormalized: r.name_normalized,
+    birthDate: r.birth_date,
+  }));
+}
+
+/** Name-only overlap: never a lock, only something an operator should look at. */
+export async function findNameOverlaps(
+  pool: Pool,
+  input: { userId: string; nameNormalized: string | null },
+): Promise<IdentityMatchRow[]> {
+  if (!input.nameNormalized) return [];
+  const res = await pool.query(
+    `select d.user_id, d.account_number, d.national_id, d.name_normalized, d.birth_date, u.phone, u.full_name
+       from identity_documents d join users u on u.id = d.user_id
+      where d.user_id <> $1 and d.name_normalized = $2
+      limit 5`,
+    [input.userId, input.nameNormalized],
+  );
+  return res.rows.map((r: any) => ({
+    userId: r.user_id,
+    accountNumber: r.account_number,
+    phone: r.phone,
+    fullName: r.full_name,
+    nationalId: r.national_id,
+    nameNormalized: r.name_normalized,
+    birthDate: r.birth_date,
+  }));
+}
+
+export interface AdminAlertInput {
+  id: string;
+  kind: string;
+  severity?: string;
+  userId: string | null;
+  accountNumber: string | null;
+  counterpartUserId: string | null;
+  counterpartAccountNumber: string | null;
+  matchingFields: string[];
+  detail: Record<string, unknown>;
+}
+
+export async function createAdminAlert(pool: Pool, input: AdminAlertInput): Promise<void> {
+  // One open alert per duplicate pair: a person retrying the same document is the
+  // same fact, not a second one. A reviewed alert can be raised again later.
+  await pool.query(
+    `insert into admin_alerts (id, kind, severity, user_id, account_number, counterpart_user_id, counterpart_account_number, matching_fields, detail)
+     select $1,$2,$3,$4,$5,$6,$7,$8,$9
+      where not exists (
+        select 1 from admin_alerts
+         where kind = $2 and user_id = $4 and counterpart_account_number = $7 and status = 'open')`,
+    [
+      input.id,
+      input.kind,
+      input.severity ?? 'high',
+      input.userId,
+      input.accountNumber,
+      input.counterpartUserId,
+      input.counterpartAccountNumber,
+      input.matchingFields,
+      JSON.stringify(input.detail ?? {}),
+    ],
+  );
+}
+
+export async function listAdminAlerts(pool: Pool, status = 'open'): Promise<any[]> {
+  const res = await pool.query(
+    `select a.*, u.full_name as user_name, u.phone as user_phone,
+            c.full_name as counterpart_name, c.phone as counterpart_phone
+       from admin_alerts a
+       left join users u on u.id = a.user_id
+       left join users c on c.id = a.counterpart_user_id
+      where ($1 = 'all' or a.status = $1)
+      order by a.created_at desc
+      limit 50`,
+    [status],
+  );
+  return res.rows.map((r: any) => ({
+    id: r.id,
+    kind: r.kind,
+    severity: r.severity,
+    status: r.status,
+    userId: r.user_id,
+    accountNumber: r.account_number,
+    counterpartAccountNumber: r.counterpart_account_number,
+    userName: r.user_name,
+    userPhone: r.user_phone,
+    counterpartName: r.counterpart_name,
+    counterpartPhone: r.counterpart_phone,
+    matchingFields: r.matching_fields ?? [],
+    detail: r.detail ?? {},
+    createdAt: new Date(r.created_at).toISOString(),
+    acknowledgedAt: r.acknowledged_at ? new Date(r.acknowledged_at).toISOString() : null,
+  }));
+}
+
+export async function ackAdminAlert(pool: Pool, id: string): Promise<boolean> {
+  const res = await pool.query(`update admin_alerts set status = 'acknowledged', acknowledged_at = now() where id = $1`, [id]);
+  return Boolean(res.rowCount);
+}
+
+/** True once the account has a document the reader accepted. */
+export async function hasVerifiedIdentity(pool: Pool, userId: string): Promise<boolean> {
+  const res = await pool.query(`select 1 from identity_documents where user_id = $1 and document_like = true limit 1`, [userId]);
+  return Boolean(res.rowCount);
 }

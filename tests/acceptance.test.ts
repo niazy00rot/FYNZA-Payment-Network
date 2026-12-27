@@ -866,3 +866,52 @@ test('the review state is visible to the operator, and only an operator clears i
   const transfer = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01122334455' }) }, token);
   assert.notEqual(transfer.body.code, 'ACCOUNT_UNDER_REVIEW', 'transfers work again after the review is released');
 });
+
+// ---------------------------------------------------------------------------
+// Password reset and password change (ported onto Muse's tree)
+// ---------------------------------------------------------------------------
+
+test('forgot password: a code reaches the account email and sets a new password', async () => {
+  const phone = '01088885555';
+  const email = 'reset.me@example.test';
+  const created = await register(phone, 'Reset Me', 'StrongPass1', email);
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  consoleOutbox.delete(email);
+  const asked = await api('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ identifier: phone }) });
+  assert.equal(asked.status, 200, JSON.stringify(asked.body));
+  assert.equal(asked.body.sent, true);
+  const code = consoleOutbox.get(email);
+  assert.ok(code, 'the reset code reached the registered address');
+  const weak = await api('/api/auth/reset', { method: 'POST', body: JSON.stringify({ identifier: phone, code, password: 'short' }) });
+  assert.equal(weak.status, 400, 'a password under the rule is refused');
+  const reset = await api('/api/auth/reset', { method: 'POST', body: JSON.stringify({ identifier: phone, code, password: 'BrandNew1' }) });
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  const oldPassword = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  assert.equal(oldPassword.status, 401, 'the old password no longer works');
+  const newPassword = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'BrandNew1' }) });
+  assert.equal(newPassword.status, 200, JSON.stringify(newPassword.body));
+  const unknown = await api('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ identifier: '01000009999' }) });
+  assert.equal(unknown.status, 200, 'an unknown account gets the same answer, so nothing is revealed');
+});
+
+test('change password: the current password is required and every other session ends', async () => {
+  const phone = '01088884444';
+  const created = await register(phone, 'Change Me', 'StrongPass1');
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const first = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const wrong = await api('/api/me/password', { method: 'POST', body: JSON.stringify({ currentPassword: 'nope', newPassword: 'Another1' }) }, second.body.token);
+  assert.equal(wrong.status, 400);
+  assert.equal(wrong.body.code, 'PASSWORD_CURRENT_INVALID');
+  const changed = await api('/api/me/password', { method: 'POST', body: JSON.stringify({ currentPassword: 'StrongPass1', newPassword: 'Another1' }) }, second.body.token);
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  assert.equal(changed.body.sessionsEnded, 1, 'the other session was ended');
+  const kept = await api('/api/me', {}, second.body.token);
+  assert.equal(kept.status, 200, 'the session that changed the password stays signed in');
+  const ended = await api('/api/me', {}, first.body.token);
+  assert.equal(ended.status, 401, 'the other session is signed out');
+  const fresh = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'Another1' }) });
+  assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+});
