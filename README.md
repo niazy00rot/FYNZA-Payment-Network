@@ -264,6 +264,21 @@ python3 infra/aws/deploy.py
 python3 infra/aws/security_tests.py
 ```
 
+### The three security tests the course asks for
+
+`security_tests.py` runs them against the live account and prints PASS or FAIL with the exact error
+code, so the output can go straight into the report. The last run on the live account:
+
+| # | Test | What it proves | Result |
+|---|---|---|---|
+| 1 | `fynza-auditor` reads an object under `identity/` | S3 access is scoped: a user without object read permission cannot read the bucket | PASS, `AccessDenied` |
+| 1b | The same object fetched with no credentials at all | Nothing in the bucket is public | PASS, HTTP 403 |
+| 2 | `fynza-network` calls `ec2:TerminateInstances` | IAM is least privilege: an action outside a user's area is denied by policy | PASS, `UnauthorizedOperation` |
+| 3 | A normal customer session calls `/api/admin/users` | The application refuses admin endpoints to a non-admin, whatever AWS allows | PASS, HTTP 403 |
+
+The last check is the unauthorised-user case the course describes: the customer is a real signed-in
+account with a valid session, and the admin API still answers 403.
+
 ---
 
 ## 8. Limits of the simulation
