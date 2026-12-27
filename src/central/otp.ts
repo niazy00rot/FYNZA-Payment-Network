@@ -152,6 +152,8 @@ export function createOtpRouter({ pool, logger, transport }: OtpDeps): express.R
 
       const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
       const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000);
+      // One active code per number and purpose.
+      await pool.query(`update otp_codes set consumed_at = now() where phone = $1 and purpose = $2 and consumed_at is null`, [phone, purpose]);
       await pool.query(
         `insert into otp_codes (id, phone, purpose, code_hash, expires_at) values ($1,$2,$3,$4,$5)`,
         [newId('otp'), phone, purpose, codeHash(phone, code), expiresAt],
@@ -224,6 +226,13 @@ export function createOtpRouter({ pool, logger, transport }: OtpDeps): express.R
         res.status(409).json({ code: 'EMAIL_MISSING', message: 'This account has no email address on file.' });
         return;
       }
+      if (user.email_verified) {
+        res.status(409).json({
+          code: 'EMAIL_ALREADY_VERIFIED',
+          message: 'This email address is already verified. Sign in with your password.',
+        });
+        return;
+      }
       if (!transport.isConfigured()) {
         res.status(503).json({
           code: 'SMTP_NOT_CONFIGURED',
@@ -240,6 +249,11 @@ export function createOtpRouter({ pool, logger, transport }: OtpDeps): express.R
         return;
       }
       const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      // One active code per account: issuing a new one retires the previous one.
+      await pool.query(
+        `update otp_codes set consumed_at = now() where phone = $1 and purpose = 'verify_email' and consumed_at is null`,
+        [phone],
+      );
       await pool.query(
         `insert into otp_codes (id, phone, user_id, purpose, code_hash, expires_at) values ($1,$2,$3,'verify_email',$4,$5)`,
         [newId('otp'), phone, user.id, codeHash(phone, code), new Date(Date.now() + OTP_TTL_SECONDS * 1000)],
@@ -265,6 +279,11 @@ export function createOtpRouter({ pool, logger, transport }: OtpDeps): express.R
       const user = await repo.findUserByPhone(pool, phone);
       if (!user) {
         res.status(404).json({ code: 'USER_NOT_FOUND', message: 'No account with that number.' });
+        return;
+      }
+      // Already verified (a double submit, or a reload): answer success instead of an error.
+      if (user.email_verified) {
+        res.json({ verified: true, emailVerified: true, alreadyVerified: true });
         return;
       }
       const found = await pool.query<{ id: string; code_hash: string; attempts: number; expired: boolean }>(
@@ -295,6 +314,11 @@ export function createOtpRouter({ pool, logger, transport }: OtpDeps): express.R
       }
       await pool.query(`update otp_codes set consumed_at = now() where id = $1 and consumed_at is null`, [row.id]);
       await repo.markEmailVerified(pool, user.id);
+      // Nothing else on this account may stay usable after verification.
+      await pool.query(
+        `update otp_codes set consumed_at = now() where phone = $1 and purpose = 'verify_email' and consumed_at is null`,
+        [phone],
+      );
       await audit(pool, logger, { action: 'OTP_VERIFIED', actorUserId: user.id, actorPhone: phone, subject: user.email, detail: { purpose: 'verify_email' } });
       res.json({ verified: true, emailVerified: true });
     } catch (err) {

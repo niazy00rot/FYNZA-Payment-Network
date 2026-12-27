@@ -19,6 +19,9 @@ export interface UserRow {
   failed_logins: number;
   last_failed_login_at: Date | null;
   locked_until: Date | null;
+  review_state?: string | null;
+  review_reason?: string | null;
+  review_since?: Date | null;
 }
 
 export interface BeneficiaryRow {

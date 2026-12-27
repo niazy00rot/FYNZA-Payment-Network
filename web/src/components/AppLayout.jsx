@@ -10,6 +10,7 @@ const NAV = [
   { to: '/history', label: 'History', icon: '≡' },
   { to: '/identity', label: 'Identity', icon: '◫' },
   { to: '/limits', label: 'Limits', icon: '◎' },
+  { to: '/cards', label: 'Cards', icon: '▭' },
   { to: '/sessions', label: 'Devices', icon: '⌸' },
 ];
 
@@ -48,7 +49,7 @@ export default function AppLayout() {
   return (
     <div className="min-h-screen bg-canvas dark:bg-[#070c1a]">
       <header className="sticky top-0 z-30 border-b border-line bg-white/85 backdrop-blur-xl dark:border-white/10 dark:bg-[#070c1a]/85">
-        <div className="mx-auto flex h-16 max-w-5xl items-center gap-3 px-4">
+        <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4">
           <Link to={isAdmin ? '/admin/users' : '/'}><Wordmark /></Link>
           <nav className="ms-4 hidden items-center gap-1 md:flex">
             {nav.map((item) => (
@@ -56,7 +57,7 @@ export default function AppLayout() {
                 key={item.to}
                 to={item.to}
                 className={({ isActive }) =>
-                  `rounded-xl px-3 py-2 text-[13.5px] font-medium transition ${isActive ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink dark:hover:text-white'}`
+                  `whitespace-nowrap rounded-xl px-2.5 py-2 text-[13.5px] font-medium transition ${isActive ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink dark:hover:text-white'}`
                 }
               >
                 {item.label}

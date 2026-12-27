@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import AuthShell from '../components/AuthShell';
 import { Spinner } from '../components/ui';
 
 export default function Login() {
   const navigate = useNavigate();
-  const [username, setUsername] = useState('');
+  const location = useLocation();
+  const handed = location.state ?? {};
+  const [username, setUsername] = useState(String(handed.phone ?? ''));
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [lockedFor, setLockedFor] = useState(0);
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [notice, setNotice] = useState(handed.notice ?? null);
 
   useEffect(() => {
     if (!lockedFor) return undefined;
@@ -21,13 +25,15 @@ export default function Login() {
 
   const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
-  const phoneOk = /^0?1\d{9}$/.test(username.replace(/\s/g, ''));
+  const phoneOk = /^0?1\d{9}$/.test(username.replace(/[\s+]/g, ''));
   const passwordOk = password.length >= 4;
 
   const submit = async (event) => {
     event.preventDefault();
     setTouched(true);
     setError(null);
+    setNeedsVerification(false);
+    setNotice(null);
     if (!phoneOk || !passwordOk) return;
     setBusy(true);
     try {
@@ -35,10 +41,14 @@ export default function Login() {
       navigate(result?.user?.role === 'admin' ? '/admin/users' : '/', { replace: true });
     } catch (err) {
       const known = {
-        EMAIL_NOT_VERIFIED: 'Verify the email address on this account before signing in.',
-        ACCOUNT_SUSPENDED: 'This account is suspended. Contact the bank.',
-        ACCOUNT_DELETED: 'This account has been closed.',
+        ACCOUNT_SUSPENDED: 'This account is suspended. Contact the bank to restore it.',
+        ACCOUNT_DELETED: 'This account has been closed. Open a new account to continue.',
       };
+      if (err.code === 'EMAIL_NOT_VERIFIED') {
+        setNeedsVerification(true);
+        setError('This account has not confirmed its email address yet. Confirm it, then sign in.');
+        return;
+      }
       if (err.code === 'ACCOUNT_LOCKED') {
         const wait = Number(err.body?.retryAfterSeconds ?? 0);
         if (wait > 0) setLockedFor(wait);
@@ -58,7 +68,7 @@ export default function Login() {
         );
         return;
       }
-      setError(known[err.code] ?? 'Could not reach the server. Try again.');
+      setError(known[err.code] ?? 'Could not reach the server. Check your connection and try again.');
     } finally {
       setBusy(false);
     }
@@ -71,6 +81,9 @@ export default function Login() {
       footer={<>No account yet? <Link to="/register" className="font-semibold text-brand">Open one in a minute</Link></>}
     >
       <form onSubmit={submit} className="space-y-4" noValidate>
+        {notice ? (
+          <p className="rounded-xl bg-success-soft px-3 py-2 text-[12.5px] text-success">{notice}</p>
+        ) : null}
         <div>
           <label className="label" htmlFor="username">Mobile number</label>
           <input
@@ -80,6 +93,7 @@ export default function Login() {
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             autoComplete="username"
+            autoFocus={!handed.phone}
           />
           {touched && !phoneOk ? <p className="mt-1 text-[11.5px] text-danger">Enter the 11-digit mobile number on the account.</p> : null}
         </div>
@@ -92,6 +106,7 @@ export default function Login() {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password"
+            autoFocus={Boolean(handed.phone)}
           />
           {touched && !passwordOk ? <p className="mt-1 text-[11.5px] text-danger">Enter your password.</p> : null}
         </div>
@@ -99,6 +114,13 @@ export default function Login() {
           <p className="rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
             {error}
             {lockedFor > 0 ? <> Try again in <span className="num font-semibold">{clock(lockedFor)}</span>.</> : null}
+          </p>
+        ) : null}
+        {needsVerification ? (
+          <p className="text-[12.5px]">
+            <Link to={`/verify?phone=${encodeURIComponent(username.replace(/[\s+]/g, ''))}`} className="font-semibold text-brand">
+              Confirm the email on this account
+            </Link>
           </p>
         ) : null}
         <button className="btn btn-primary w-full" disabled={busy || lockedFor > 0}>

@@ -8,6 +8,7 @@ const emptyForm = { fullName: '', phone: '', email: '', password: '', bankId: 'b
 
 export default function AdminUsers() {
   const [users, setUsers] = useState([]);
+  const [alerts, setAlerts] = useState([]);
   const [overview, setOverview] = useState(null);
   const [search, setSearch] = useState('');
   const [form, setForm] = useState(emptyForm);
@@ -18,9 +19,10 @@ export default function AdminUsers() {
 
   const load = useCallback(async () => {
     try {
-      const [list, stats] = await Promise.all([adminApi.users(search), adminApi.overview()]);
+      const [list, stats, queue] = await Promise.all([adminApi.users(search), adminApi.overview(), adminApi.alerts()]);
       setUsers(list.users);
       setOverview(stats);
+      setAlerts(queue.alerts ?? []);
     } catch (err) {
       setError(err.code === 'FORBIDDEN' ? 'This account is not an administrator.' : 'Could not load users.');
     }
@@ -65,6 +67,18 @@ export default function AdminUsers() {
     }
   };
 
+  const release = async (alert) => {
+    setError(null);
+    setNotice(null);
+    try {
+      await adminApi.releaseReview(alert.userId);
+      setNotice(`Review released for ${alert.phone ?? alert.fullName ?? 'the account'}. The alert is closed.`);
+      await load();
+    } catch (err) {
+      setError(err.body?.message ?? 'Could not release the review.');
+    }
+  };
+
   const remove = async (user) => {
     if (!window.confirm(`Delete ${user.fullName} (${user.phone})? The row stays in the audit trail and the account can no longer sign in.`)) return;
     setError(null);
@@ -90,11 +104,12 @@ export default function AdminUsers() {
       </header>
 
       {overview && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {[
             ['Accounts', overview.users],
             ['Transfers', overview.transfers],
             ['Open alerts', overview.openAlerts],
+            ['Accounts in review', overview.openSecurityAlerts ?? 0],
             ['Audit entries', overview.auditEntries],
           ].map(([label, value]) => (
             <div key={label} className="rounded-2xl border border-line bg-white p-3 dark:border-white/10 dark:bg-[#0b1226]">
@@ -103,6 +118,34 @@ export default function AdminUsers() {
             </div>
           ))}
         </div>
+      )}
+
+      {alerts.length > 0 && (
+        <section className="rounded-2xl border border-danger/30 bg-danger-soft/40 p-4 dark:bg-danger/10">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[14px] font-semibold text-danger">Security reviews open</h2>
+              <p className="text-[12px] text-muted">A second card, or a replacement, was attempted. The card was not changed and the account is paused until an operator clears it.</p>
+            </div>
+            <span className="chip bg-danger-soft text-danger">{alerts.length}</span>
+          </div>
+          <ul className="mt-3 space-y-2">
+            {alerts.map((alert) => (
+              <li key={alert.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-[12.5px] dark:bg-[#0b1226]">
+                <span>
+                  <span className="font-semibold">{alert.fullName ?? alert.userId}</span>
+                  <span className="num ms-2 text-muted">{alert.phone ?? alert.accountNumber}</span>
+                  <span className="ms-2 chip bg-canvas text-muted">{alert.rule === 'CARD_REPLACED' ? 'card replacement' : 'second card'}</span>
+                  {alert.detail?.attemptedLast4 ? <span className="ms-2 text-muted">tried •••• {alert.detail.attemptedLast4}</span> : null}
+                </span>
+                <span className="flex items-center gap-2">
+                  <span className="text-[11.5px] text-muted">{new Date(alert.createdAt).toLocaleString()}</span>
+                  <button className="rounded-lg border border-line px-2 py-1 text-[11.5px] dark:border-white/10" onClick={() => release(alert)}>Release</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {showForm && (
@@ -157,6 +200,7 @@ export default function AdminUsers() {
                 <th className="px-3 py-2 text-start">Bank</th>
                 <th className="px-3 py-2 text-end">Balance</th>
                 <th className="px-3 py-2 text-start">Status</th>
+                <th className="px-3 py-2 text-start">Card</th>
                 <th className="px-3 py-2 text-start">Role</th>
                 <th className="px-3 py-2 text-end">Actions</th>
               </tr>
@@ -171,7 +215,11 @@ export default function AdminUsers() {
                   <td className="px-3 py-2 text-end num">{egp(user.balanceMinor)}</td>
                   <td className="px-3 py-2">
                     <span className={`chip ${user.status === 'active' ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'}`}>{user.status}</span>
+                    {user.reviewState && user.reviewState !== 'clear' ? (
+                      <span className="chip ms-1 bg-danger-soft text-danger" title={user.reviewReason ?? ''}>in review</span>
+                    ) : null}
                   </td>
+                  <td className="px-3 py-2 num text-muted">{user.card ? `•••• ${user.card.last4}` : <span className="opacity-50">none</span>}</td>
                   <td className="px-3 py-2 text-muted">{user.role}</td>
                   <td className="px-3 py-2 text-end">
                     {!user.deleted && user.role !== 'admin' && (
@@ -188,7 +236,7 @@ export default function AdminUsers() {
                 </tr>
               ))}
               {users.length === 0 && (
-                <tr><td className="px-3 py-6 text-center text-muted" colSpan={8}>No accounts match.</td></tr>
+                <tr><td className="px-3 py-6 text-center text-muted" colSpan={9}>No accounts match.</td></tr>
               )}
             </tbody>
           </table>

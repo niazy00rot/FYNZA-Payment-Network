@@ -19,6 +19,7 @@ import Receive from './pages/Receive';
 import Limits from './pages/Limits';
 import AdminReconciliation from './pages/AdminReconciliation';
 import Cash from './pages/Cash';
+import Cards from './pages/Cards';
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
@@ -38,6 +39,7 @@ createRoot(document.getElementById('root')).render(
           <Route path="/withdraw" element={<Cash mode="withdraw" />} />
           <Route path="/receive" element={<Receive />} />
           <Route path="/limits" element={<Limits />} />
+          <Route path="/cards" element={<Cards />} />
           <Route path="/admin/reconciliation" element={<AdminReconciliation />} />
           <Route path="/admin/users" element={<AdminUsers />} />
           <Route path="/admin/logs" element={<AdminLogs />} />

@@ -160,4 +160,39 @@ create table if not exists login_attempts (
 );
 create index if not exists login_attempts_phone_idx on login_attempts (phone, created_at desc);
 create index if not exists login_attempts_ip_idx on login_attempts (ip, created_at desc);
+
+-- ---------------------------------------------------------------- cards
+-- One active card per account. The unique index is the last line of defence:
+-- the service refuses a second card long before it could ever be written.
+create table if not exists cards (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  holder_name text not null,
+  brand       text not null default 'unknown',
+  last4       text not null,
+  exp_month   int,
+  exp_year    int,
+  status      text not null default 'active' check (status in ('active','retired','blocked')),
+  created_at  timestamptz not null default now(),
+  retired_at  timestamptz
+);
+create unique index if not exists cards_one_active_per_account on cards (user_id) where status = 'active';
+
+-- Account review: set when something needs an operator's eyes (a second card).
+alter table users add column if not exists review_state text not null default 'clear';
+alter table users add column if not exists review_reason text;
+alter table users add column if not exists review_since timestamptz;
+
+create table if not exists security_alerts (
+  id             text primary key,
+  user_id        text not null,
+  account_number text,
+  rule           text not null,
+  detail         jsonb not null default '{}'::jsonb,
+  status         text not null default 'open' check (status in ('open','released')),
+  created_at     timestamptz not null default now(),
+  released_at    timestamptz
+);
+create index if not exists security_alerts_user_idx on security_alerts (user_id, created_at desc);
+create index if not exists security_alerts_status_idx on security_alerts (status, created_at desc);
 `;

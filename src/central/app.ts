@@ -15,6 +15,7 @@ import { EventBus } from './events';
 import { createFraudEngine } from './fraud/wiring';
 import { ApiError, createCustomer } from './accounts';
 import { createAdminRouter } from './admin';
+import { REVIEW_STATE, cardDto, createCardRouter, findActiveCard } from './cards';
 import { buildReconciliation, describeAddress, describeDevice, effectiveLimitMinor, hasPaidRecipient, issueCode, limitSnapshot, OTP_PURPOSES, sentTodayMinor, verifyCode } from './controls';
 import { createHash } from 'node:crypto';
 import { audit } from './audit';
@@ -63,6 +64,31 @@ const registerSchema = z.object({
   password: z.string().min(8).max(128),
   bankId: z.enum(['bank-a', 'bank-b'], { message: 'Choose the bank for this account.' }),
 });
+
+const FIELD_LABELS: Record<string, string> = {
+  phone: 'mobile number',
+  email: 'email address',
+  fullName: 'full name',
+  password: 'password',
+  bankId: 'bank',
+};
+
+/** Turns a schema rejection into one sentence that names the field to fix. */
+function describeZodIssue(error: z.ZodError): string {
+  const issue = error.issues[0];
+  const field = String(issue?.path?.[0] ?? '');
+  const label = FIELD_LABELS[field];
+  if (!label) return 'Check the details you entered and try again.';
+  return `Check the ${label}: ${issue.message}.`;
+}
+
+/** name@example.com -> na***@example.com */
+function maskEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const [name, domain] = email.split('@');
+  if (!domain) return null;
+  return `${name.slice(0, 2)}${'*'.repeat(Math.max(1, name.length - 2))}@${domain}`;
+}
 
 const transferSchema = z
   .object({
@@ -307,6 +333,12 @@ export function createCentralApp(options: CentralOptions): express.Express {
   });
 
   // ---------------------------------------------------------------- registration
+  /**
+   * Registration creates the account but no session: an account that has not
+   * confirmed its email cannot sign in, so it cannot hold a live token either.
+   * The client sends the user to the verification screen and, once the code is
+   * accepted, to sign-in.
+   */
   app.post('/api/auth/register', async (req, res, next) => {
     try {
       const body = registerSchema.parse(req.body);
@@ -322,25 +354,25 @@ export function createCentralApp(options: CentralOptions): express.Express {
           actor: { role: 'user' },
         },
       );
-      const token = sessionToken();
-      const expiresAt = new Date(Date.now() + sessionDays * 24 * 60 * 60 * 1000);
-      await repo.createSessionWithDevice(pool, {
-        token,
-        userId: user.id,
-        expiresAt,
-        userAgent: req.header('user-agent') ?? null,
-        ip: req.ip ?? null,
-      });
       const account = user.bank_id && user.account_number ? await network.account(user.bank_id as BankId, user.account_number) : null;
+      const verificationRequired = process.env.EMAIL_VERIFICATION_REQUIRED === 'true';
       res.status(201).json({
-        token,
         user: userDto(user),
         balance: account ? { balanceMinor: account.balanceMinor, currency: account.currency } : null,
         openingBalanceMinor: 0,
+        verification: {
+          required: verificationRequired && !user.email_verified,
+          emailVerified: Boolean(user.email_verified),
+          email: maskEmail(user.email),
+        },
       });
     } catch (err) {
       if (err instanceof ApiError) {
         res.status(err.status).json({ code: err.code, message: err.message });
+        return;
+      }
+      if (err instanceof z.ZodError) {
+        res.status(400).json({ code: 'INVALID_REQUEST', message: describeZodIssue(err) });
         return;
       }
       next(err);
@@ -365,9 +397,10 @@ export function createCentralApp(options: CentralOptions): express.Express {
       user.bank_id && user.account_number
         ? await network.account(user.bank_id as BankId, user.account_number)
         : { balanceMinor: 0, currency: 'EGP' };
-    const [flag, alerts] = await Promise.all([
+    const [flag, alerts, card] = await Promise.all([
       repo.getActiveFlag(pool, user.account_number ?? ''),
       repo.listAlertsForAccount(pool, user.account_number ?? ''),
+      findActiveCard(pool, user.id),
     ]);
     res.json({
       user: userDto(user),
@@ -375,6 +408,12 @@ export function createCentralApp(options: CentralOptions): express.Express {
       flagged: Boolean(flag),
       flag: flag ? { reason: flag.reason, flaggedAt: new Date(flag.flagged_at).toISOString(), alertId: flag.alert_id } : null,
       openAlerts: alerts.filter((a) => a.status === 'open').length,
+      card: card ? cardDto(card) : null,
+      review: {
+        state: user.review_state ?? REVIEW_STATE.clear,
+        reason: user.review_reason ?? null,
+        since: user.review_since ? new Date(user.review_since).toISOString() : null,
+      },
     });
   });
 
@@ -553,6 +592,18 @@ export function createCentralApp(options: CentralOptions): express.Express {
             code: 'ACCOUNT_FLAGGED',
             message: 'التحويلات موقوفة على هذا الحساب للمراجعة الأمنية. راجع التنبيهات.',
             alert: alert ? alertDto(alert) : null,
+          },
+        };
+      }
+
+      // An account in review does not move money until an operator clears it.
+      if (user.review_state && user.review_state !== REVIEW_STATE.clear) {
+        return {
+          status: 423 as const,
+          body: {
+            code: 'ACCOUNT_UNDER_REVIEW',
+            message: 'This account is under security review, so transfers are paused until an operator clears it.',
+            review: { state: user.review_state, reason: user.review_reason ?? null },
           },
         };
       }
@@ -974,6 +1025,14 @@ export function createCentralApp(options: CentralOptions): express.Express {
         res.status(403).json({ code: 'ACCOUNT_FLAGGED', message: 'This account cannot move money right now.' });
         return;
       }
+      if (user.review_state && user.review_state !== REVIEW_STATE.clear) {
+        res.status(423).json({
+          code: 'ACCOUNT_UNDER_REVIEW',
+          message: 'This account is under security review, so cash movements are paused until an operator clears it.',
+          review: { state: user.review_state, reason: user.review_reason ?? null },
+        });
+        return;
+      }
       const amountMinor = Math.round(body.amount * 100);
       const reference = cashReference('DP');
       const credited = await network.credit(user.bank_id as BankId, {
@@ -1028,6 +1087,14 @@ export function createCentralApp(options: CentralOptions): express.Express {
       const body = cashSchema.parse(req.body);
       if (user.status !== 'active') {
         res.status(403).json({ code: 'ACCOUNT_FLAGGED', message: 'This account cannot move money right now.' });
+        return;
+      }
+      if (user.review_state && user.review_state !== REVIEW_STATE.clear) {
+        res.status(423).json({
+          code: 'ACCOUNT_UNDER_REVIEW',
+          message: 'This account is under security review, so cash movements are paused until an operator clears it.',
+          review: { state: user.review_state, reason: user.review_reason ?? null },
+        });
         return;
       }
       const amountMinor = Math.round(body.amount * 100);
@@ -1280,6 +1347,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
 
   // ---------------------------------------------------------------- one-time codes
   app.use(createOtpRouter({ pool, logger, transport: mailTransport }));
+  app.use(createCardRouter({ pool, logger, requireUser }));
 
   // ---------------------------------------------------------------- admin area
   // ---------------------------------------------------------------- limits and devices

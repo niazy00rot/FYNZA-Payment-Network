@@ -84,7 +84,7 @@ after(async () => {
 });
 
 test('acceptance 1: a transfer from bank A to bank B settles in seconds and shows in the recipient balance', async () => {
-  const sender = await login('01000000000');
+  const sender = await login('01032137407');
   const before = await api('/api/me', {}, sender.token);
   assert.equal(before.status, 200);
 
@@ -97,7 +97,7 @@ test('acceptance 1: a transfer from bank A to bank B settles in seconds and show
       body: JSON.stringify({ amount: 250, phone: '01122334455', note: 'تجربة تحويل بين بنكين' }),
       headers: { 'idempotency-key': `acc1-${started}` },
     },
-    '01000000000@fynza.local',
+    '01032137407@fynza.local',
   );
   const elapsed = Date.now() - started;
 
@@ -195,7 +195,7 @@ test('you cannot transfer to your own account', async () => {
 });
 
 test('a recipient can be found by name and added as a beneficiary', async () => {
-  const user = await login('01000000000');
+  const user = await login('01032137407');
   const search = await api('/api/resolve?name=Hadir', {}, user.token);
   assert.equal(search.status, 200);
   assert.ok(search.body.matches.length >= 1);
@@ -269,22 +269,31 @@ test('a duplicate email address is rejected, and a bad one is refused', async ()
   assert.equal(invalid.status, 400);
 });
 
-test('the verification code goes to the email on the account and marks it verified', async () => {
+test('registration opens no session, and the code sent to the account email verifies it', async () => {
   const created = await register('01044445555', 'Verify Me', 'StrongPass1', 'verify.me@example.test');
   assert.equal(created.status, 201);
   assert.equal(created.body.user.emailVerified, false);
+  assert.equal(created.body.token, undefined, 'registration must not hand out a session before the email is confirmed');
+  assert.equal(created.body.verification.emailVerified, false);
   const sent = await api('/api/auth/email/request', { method: 'POST', body: JSON.stringify({ phone: '01044445555' }) });
   assert.equal(sent.status, 200, JSON.stringify(sent.body));
   const code = consoleOutbox.get('verify.me@example.test');
   assert.ok(code, 'the code was sent to the registered address');
   const verified = await api('/api/auth/email/verify', { method: 'POST', body: JSON.stringify({ phone: '01044445555', code }) });
   assert.equal(verified.status, 200, JSON.stringify(verified.body));
-  const me = await api('/api/me', {}, created.body.token);
+  const repeat = await api('/api/auth/email/verify', { method: 'POST', body: JSON.stringify({ phone: '01044445555', code }) });
+  assert.equal(repeat.status, 200, 'a repeated submit after a successful verification is not an error');
+  const already = await api('/api/auth/email/request', { method: 'POST', body: JSON.stringify({ phone: '01044445555' }) });
+  assert.equal(already.status, 409);
+  assert.equal(already.body.code, 'EMAIL_ALREADY_VERIFIED');
+  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01044445555', password: 'StrongPass1' }) });
+  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+  const me = await api('/api/me', {}, signedIn.body.token);
   assert.equal(me.body.user.emailVerified, true);
 });
 
 test('a wrong password is rejected and no session is issued', async () => {
-  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'wrong-password' }) });
+  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'wrong-password' }) });
   assert.equal(result.status, 401);
   assert.equal(result.body.code, 'INVALID_CREDENTIALS');
   assert.equal(result.body.token, undefined);
@@ -464,9 +473,9 @@ test('five wrong passwords lock the account, the right password is refused while
 
 test('the seeded customer accounts never lock themselves out', async () => {
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'wrong-password' }) });
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'wrong-password' }) });
   }
-  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01000000000', password: 'Fynza#2026' }) });
+  const result = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01032137407', password: 'Fynza#2026' }) });
   assert.equal(result.status, 200, JSON.stringify(result.body));
 });
 
@@ -475,7 +484,7 @@ test('the seeded customer accounts never lock themselves out', async () => {
 // ---------------------------------------------------------------------------
 
 test('a transfer to a number with no account is refused and written to the audit log', async () => {
-  const user = await login('01000000000');
+  const user = await login('01032137407');
   const before = await api('/api/me', {}, user.token);
   const result = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01599998888' }) }, user.token);
   assert.equal(result.status, 404);
@@ -517,7 +526,9 @@ test('the daily limit refuses the transfer that would exceed it, and changing th
   const phone = `0109999${String(Date.now()).slice(-4)}`;
   const created = await register(phone, 'Limit Person', 'StrongPass1', `${phone}@example.test`);
   assert.equal(created.status, 201, JSON.stringify(created.body));
-  const token = created.body.token;
+  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+  const token = signedIn.body.token;
 
   const asked = await api('/api/me/limit/request', { method: 'POST', body: JSON.stringify({ limitMinor: 10_000 }) }, token);
   assert.equal(asked.status, 200, JSON.stringify(asked.body));
@@ -576,4 +587,143 @@ test('the reconciliation for today balances and the run is stored', async () => 
   assert.equal(stored.status, 201, JSON.stringify(stored.body));
   const runs = await api('/api/admin/reconciliation/runs', {}, admin);
   assert.ok(runs.body.runs.some((run: any) => run.id === stored.body.id), 'the run is stored');
+});
+
+// ---------------------------------------------------------------------------
+// Cards: one per account, holder name matching, and the operator's review queue
+// ---------------------------------------------------------------------------
+
+const CARD_A = { holderName: 'Abdallah Nasser', number: '4242 4242 4242 4242', expMonth: 12, expYear: 2030 };
+const CARD_B = { holderName: 'Abdallah Nasser', number: '5555 5555 5555 4444', expMonth: 3, expYear: 2031 };
+
+async function customerWithToken(phone: string, fullName: string) {
+  const created = await register(phone, fullName, 'StrongPass1', `${phone}@example.test`);
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+  return { token: signedIn.body.token as string, userId: created.body.user.id as string };
+}
+
+const addCard = (token: string, card: typeof CARD_A) =>
+  api('/api/cards', { method: 'POST', body: JSON.stringify(card) }, token);
+const replaceCard = (token: string, card: typeof CARD_A) =>
+  api('/api/cards/replace', { method: 'POST', body: JSON.stringify(card) }, token);
+
+test('one card per account: adding a second card locks the account and records the alert', async () => {
+  const { token } = await customerWithToken('01077770001', 'Abdallah Nasser');
+
+  const first = await addCard(token, CARD_A);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(first.body.card.last4, '4242');
+  assert.equal(first.body.card.brand, 'visa');
+  assert.equal(first.body.review.state, 'clear');
+
+  const second = await addCard(token, CARD_B);
+  assert.equal(second.status, 423, JSON.stringify(second.body));
+  assert.equal(second.body.code, 'CARD_CHANGE_BLOCKED');
+  assert.ok(second.body.alertId, 'the refusal names the alert it raised');
+  assert.equal(second.body.review.state, 'card_change');
+
+  // The account is in review and the second card was never stored.
+  const me = await api('/api/me', {}, token);
+  assert.equal(me.body.review.state, 'card_change');
+  assert.equal(me.body.review.reason, 'CARD_SECOND_ADDED');
+  assert.equal(me.body.card.last4, '4242');
+  const cards = await api('/api/cards', {}, token);
+  assert.equal(cards.body.card.last4, '4242');
+  assert.equal(cards.body.history.length, 0, 'no second card was written');
+
+  // Money does not move while the account is in review.
+  const transfer = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01122334455' }) }, token);
+  assert.equal(transfer.status, 423, JSON.stringify(transfer.body));
+  assert.equal(transfer.body.code, 'ACCOUNT_UNDER_REVIEW');
+
+  // And no further card change can slip in either.
+  const third = await addCard(token, { ...CARD_B, holderName: 'Someone Else' });
+  assert.equal(third.status, 423);
+  assert.equal(third.body.code, 'ACCOUNT_UNDER_REVIEW');
+});
+
+test('one card per account: replacing the card on file is blocked the same way', async () => {
+  const { token } = await customerWithToken('01077770002', 'Abdallah Nasser');
+  const first = await addCard(token, CARD_A);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+
+  const replaced = await replaceCard(token, CARD_B);
+  assert.equal(replaced.status, 423, JSON.stringify(replaced.body));
+  assert.equal(replaced.body.code, 'CARD_CHANGE_BLOCKED');
+  assert.equal(replaced.body.review.reason, 'CARD_REPLACED');
+
+  const me = await api('/api/me', {}, token);
+  assert.equal(me.body.review.state, 'card_change');
+  assert.equal(me.body.card.last4, '4242', 'the card on file is untouched');
+});
+
+test('a card holder name with two matching tokens is accepted', async () => {
+  const { token } = await customerWithToken('01077770003', 'Abdallah Mohamed Nasser');
+  const added = await addCard(token, { ...CARD_A, holderName: 'Nasser Abdallah' });
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  assert.equal(added.body.card.holderName, 'Nasser Abdallah');
+  const me = await api('/api/me', {}, token);
+  assert.equal(me.body.review.state, 'clear');
+});
+
+test('a card holder name with fewer than two matching tokens is refused with a clear message', async () => {
+  const { token } = await customerWithToken('01077770004', 'Abdallah Nasser');
+  const refused = await addCard(token, { ...CARD_A, holderName: 'Abdallah Naser' });
+  assert.equal(refused.status, 422, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, 'CARD_NAME_MISMATCH');
+  assert.match(refused.body.message, /at least 2 name tokens/);
+  assert.deepEqual(refused.body.matched, ['abdallah']);
+
+  // A typo is not an attack: the account is not locked and no card was stored.
+  const me = await api('/api/me', {}, token);
+  assert.equal(me.body.review.state, 'clear');
+  assert.equal(me.body.card, null);
+
+  const single = await addCard(token, { ...CARD_A, holderName: 'A. Nasser' });
+  assert.equal(single.status, 422, JSON.stringify(single.body));
+  assert.equal(single.body.matched.length, 1);
+});
+
+test('the review state is visible to the operator, and only an operator clears it', async () => {
+  const { token, userId } = await customerWithToken('01077770005', 'Abdallah Nasser');
+  assert.equal((await addCard(token, CARD_A)).status, 201);
+  assert.equal((await addCard(token, CARD_B)).status, 423);
+
+  const admin = await adminLogin();
+  const list = await api('/api/admin/users?q=01077770005', {}, admin);
+  const row = list.body.users.find((u: any) => u.phone === '01077770005');
+  assert.ok(row, 'the operator sees the account');
+  assert.equal(row.reviewState, 'card_change');
+  assert.equal(row.reviewReason, 'CARD_SECOND_ADDED');
+  assert.ok(row.reviewSince, 'the operator sees since when');
+  assert.equal(row.card.last4, '4242');
+
+  const alerts = await api('/api/admin/alerts', {}, admin);
+  const alert = alerts.body.alerts.find((a: any) => a.phone === '01077770005');
+  assert.ok(alert, 'the alert is in the operator queue');
+  assert.equal(alert.rule, 'CARD_SECOND_ADDED');
+  assert.equal(alert.detail.attemptedLast4, '4444');
+  assert.equal(alert.detail.existingLast4, '4242');
+
+  const overview = await api('/api/admin/overview', {}, admin);
+  assert.equal(overview.body.openSecurityAlerts, alerts.body.total, 'the overview counts exactly the open review queue');
+  assert.ok(overview.body.auditEntries >= 3, 'the audit count is its own number');
+
+  // A customer cannot clear their own review, and a normal user cannot see the queue.
+  const selfRelease = await api(`/api/admin/users/${userId}/review`, { method: 'POST', body: JSON.stringify({ action: 'release' }) }, token);
+  assert.equal(selfRelease.status, 403);
+  const queueForCustomer = await api('/api/admin/alerts', {}, token);
+  assert.equal(queueForCustomer.status, 403);
+
+  const released = await api(`/api/admin/users/${userId}/review`, { method: 'POST', body: JSON.stringify({ action: 'release' }) }, admin);
+  assert.equal(released.status, 200, JSON.stringify(released.body));
+
+  const me = await api('/api/me', {}, token);
+  assert.equal(me.body.review.state, 'clear');
+  const after = await api('/api/admin/alerts', {}, admin);
+  assert.equal(after.body.alerts.find((a: any) => a.phone === '01077770005'), undefined, 'the alert leaves the open queue');
+  const transfer = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01122334455' }) }, token);
+  assert.notEqual(transfer.body.code, 'ACCOUNT_UNDER_REVIEW', 'transfers work again after the review is released');
 });

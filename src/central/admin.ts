@@ -9,6 +9,7 @@ import { audit } from './audit';
 import type { NetworkClient } from './bankClient';
 import * as repo from './repo';
 import { buildReconciliation } from './controls';
+import { REVIEW_STATE, cardDto, findActiveCard, openSecurityAlerts, securityAlertDto } from './cards';
 import { newId } from '../shared/ids';
 
 export interface AdminDeps {
@@ -46,16 +47,19 @@ export function createAdminRouter({ pool, logger, network, requireUser, requireA
 
   router.get('/api/admin/overview', requireUser, requireAdmin, async (_req, res, next) => {
     try {
-      const [users, transfers, alerts, logs] = await Promise.all([
+      // Order matters: the names below are assigned positionally.
+      const [users, transfers, alerts, logs, security] = await Promise.all([
         pool.query<{ count: string }>(`select count(*)::text as count from users where deleted_at is null`),
         pool.query<{ count: string }>(`select count(*)::text as count from transfers`),
         pool.query<{ count: string }>(`select count(*)::text as count from fraud_alerts where status = 'open'`),
         pool.query<{ count: string }>(`select count(*)::text as count from audit_log`),
+        pool.query<{ count: string }>(`select count(*)::text as count from security_alerts where status = 'open'`),
       ]);
       res.json({
         users: Number(users.rows[0]?.count ?? 0),
         transfers: Number(transfers.rows[0]?.count ?? 0),
         openAlerts: Number(alerts.rows[0]?.count ?? 0),
+        openSecurityAlerts: Number(security.rows[0]?.count ?? 0),
         auditEntries: Number(logs.rows[0]?.count ?? 0),
       });
     } catch (err) {
@@ -78,6 +82,7 @@ export function createAdminRouter({ pool, logger, network, requireUser, requireA
               balanceMinor = null;
             }
           }
+          const card = await findActiveCard(pool, user.id).catch(() => null);
           return {
             id: user.id,
             phone: user.phone,
@@ -93,6 +98,10 @@ export function createAdminRouter({ pool, logger, network, requireUser, requireA
             deleted: Boolean(user.deleted_at),
             createdAt: new Date(user.created_at).toISOString(),
             lastLoginAt: user.last_login_at ? new Date(user.last_login_at).toISOString() : null,
+            reviewState: user.review_state ?? REVIEW_STATE.clear,
+            reviewReason: user.review_reason ?? null,
+            reviewSince: user.review_since ? new Date(user.review_since).toISOString() : null,
+            card: card ? cardDto(card) : null,
           };
         }),
       );
@@ -183,6 +192,53 @@ export function createAdminRouter({ pool, logger, network, requireUser, requireA
       });
       res.json({ ok: true });
     } catch (err) {
+      next(err);
+    }
+  });
+
+  /** The operator's queue: every account that was put into review, with the attempt behind it. */
+  router.get('/api/admin/alerts', requireUser, requireAdmin, async (_req, res, next) => {
+    try {
+      const rows = await openSecurityAlerts(pool);
+      res.json({ alerts: rows.map(securityAlertDto), total: rows.length });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Clearing a review is an operator decision, and it is recorded as one. */
+  router.post('/api/admin/users/:id/review', requireUser, requireAdmin, async (req: any, res, next) => {
+    try {
+      const body = z.object({ action: z.enum(['release']) }).parse(req.body);
+      const target = await repo.findUserById(pool, req.params.id);
+      if (!target) {
+        res.status(404).json({ code: 'USER_NOT_FOUND', message: 'No such user.' });
+        return;
+      }
+      if (body.action === 'release') {
+        await pool.query(
+          `update users set review_state = 'clear', review_reason = null, review_since = null where id = $1`,
+          [target.id],
+        );
+        await pool.query(
+          `update security_alerts set status = 'released', released_at = now() where user_id = $1 and status = 'open'`,
+          [target.id],
+        );
+        await audit(pool, logger, {
+          action: 'ADMIN_REVIEW_RELEASED',
+          actorUserId: req.user?.id,
+          actorPhone: req.user?.phone,
+          actorRole: 'admin',
+          subject: target.phone,
+          detail: { previousReason: target.review_reason ?? null },
+        });
+      }
+      res.json({ ok: true, review: { state: REVIEW_STATE.clear } });
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        res.status(400).json({ code: 'INVALID_REQUEST', message: 'Only releasing a review is supported.' });
+        return;
+      }
       next(err);
     }
   });

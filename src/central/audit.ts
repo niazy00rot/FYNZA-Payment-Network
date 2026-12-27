@@ -31,7 +31,10 @@ export type AuditAction =
   | 'OTP_VERIFIED'
   | 'OTP_FAILED'
   | 'STATEMENT_EXPORTED'
-  | 'IDENTITY_CHECKED';
+  | 'IDENTITY_CHECKED'
+  | 'CARD_LINKED'
+  | 'CARD_CHANGE_BLOCKED'
+  | 'ADMIN_REVIEW_RELEASED';
 
 export interface AuditInput {
   actorUserId?: string | null;

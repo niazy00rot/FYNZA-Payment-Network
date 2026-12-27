@@ -31,18 +31,21 @@ export default function Register() {
     if (!emailOk) { setError('Enter a valid email address.'); return; }
     setBusy(true);
     try {
-      await registerAccount({ phone: form.phone, email: form.email, fullName: form.fullName, password: form.password, bankId: form.bankId });
-      navigate(`/verify?phone=${encodeURIComponent(form.phone)}`, { replace: true });
+      const phone = form.phone.replace(/\s/g, '');
+      await registerAccount({ phone, email: form.email.trim(), fullName: form.fullName, password: form.password, bankId: form.bankId });
+      // No session yet: the account confirms its email, then signs in.
+      navigate(`/verify?phone=${encodeURIComponent(phone)}`, { replace: true });
     } catch (err) {
       const known = {
         PHONE_TAKEN: 'That phone number is already registered. Sign in instead.',
-        EMAIL_TAKEN: 'That email address is already registered.',
+        EMAIL_TAKEN: 'That email address is already registered. Use another one, or sign in with the account that owns it.',
         INVALID_PHONE: 'Enter a valid Egyptian mobile number, for example 01012345678.',
-        INVALID_EMAIL: 'Enter a valid email address.',
+        INVALID_EMAIL: 'Enter a valid email address, for example name@example.com.',
         WEAK_PASSWORD: 'Use at least 8 characters with a capital letter or a number.',
         INVALID_NAME: 'Enter the account holder name.',
+        BANK_REQUIRED: 'Choose the bank that will hold the account.',
       };
-      setError(known[err.code] ?? 'Could not create the account. Check the details and try again.');
+      setError(known[err.code] ?? err.body?.message ?? 'Could not create the account. Check the details and try again.');
     } finally {
       setBusy(false);
     }

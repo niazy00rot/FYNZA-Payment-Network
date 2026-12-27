@@ -69,7 +69,7 @@ const MOCK_LATENCY = 650;
 
 function createMockWorld() {
   const accounts = [
-    { accountNumber: '01000000000', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75, status: 'active' },
+    { accountNumber: '01032137407', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75, status: 'active' },
     { accountNumber: '01233445566', name: 'Ahmed Samir', bank: 'Nile Bank', balance: 3200, status: 'active' },
     { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 6780.5, status: 'active' },
     { accountNumber: '01555667788', name: 'Nour Hassan', bank: 'Horizon Bank', balance: 4150.25, status: 'active' },
@@ -479,7 +479,7 @@ export const api = {
   resetMock: mockReset,
   isMock: () => getMode() === 'mock',
   demoAccounts: [
-    { accountNumber: '01000000000', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75 },
+    { accountNumber: '01032137407', name: 'Abdallah Nasser', bank: 'Nile Bank', balance: 12450.75 },
     { accountNumber: '01144556677', name: 'Mariam Adel', bank: 'Nile Bank', balance: 8900 },
     { accountNumber: '01122334455', name: 'Sara Mahmoud', bank: 'Horizon Bank', balance: 6780.5 },
   ],
@@ -488,8 +488,10 @@ export const api = {
 
 /* ------------------------------------------------------------- accounts */
 export async function registerAccount({ phone, email, fullName, password, bankId }) {
+  // Registration deliberately opens no session: the account confirms its email
+  // and then signs in with its password.
   const result = await request('/api/auth/register', { method: 'POST', body: { phone, email, fullName, password, bankId } });
-  localStorage.setItem(TOKEN_KEY, result.token);
+  localStorage.removeItem(TOKEN_KEY);
   return result;
 }
 
@@ -505,6 +507,8 @@ function query(params) {
 
 export const adminApi = {
   overview: () => request('/api/admin/overview'),
+  alerts: () => request('/api/admin/alerts'),
+  releaseReview: (id) => request(`/api/admin/users/${id}/review`, { method: 'POST', body: { action: 'release' } }),
   users: (q = '') => request(`/api/admin/users${query({ q })}`),
   createUser: (payload) => request('/api/admin/users', { method: 'POST', body: payload }),
   setStatus: (id, status) => request(`/api/admin/users/${id}`, { method: 'PATCH', body: { status } }),
@@ -522,6 +526,13 @@ export const otpApi = {
   verify: (phone, code) => request('/api/otp/verify', { method: 'POST', body: { phone, code } }),
 };
 
+
+/* ---------------------------------------------------------------- cards */
+export const cardApi = {
+  get: () => request('/api/cards'),
+  add: (card) => request('/api/cards', { method: 'POST', body: card }),
+  replace: (card) => request('/api/cards/replace', { method: 'POST', body: card }),
+};
 
 /* ------------------------------------------- account email verification */
 export const emailApi = {
