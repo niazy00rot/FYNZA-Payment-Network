@@ -4,7 +4,10 @@ import { registerAccount } from '../api';
 import LoginShell from '../components/LoginShell';
 import Select from '../components/Select';
 import { Spinner } from '../components/ui';
-import { STRENGTH_COLOR, STRENGTH_LABEL, passwordProblem, passwordScore } from '../lib/password';
+import { STRENGTH_LABEL, passwordProblem, passwordScore } from '../lib/password';
+
+// Same four steps as the shared meter, in this system's status colours.
+const BAR_COLOR = ['var(--color-danger)', 'var(--color-danger)', 'var(--color-warn)', 'var(--color-brand)', 'var(--color-success)'];
 
 const initial = { fullName: '', phone: '', email: '', password: '', confirm: '', bankId: 'bank-a' };
 
@@ -55,9 +58,9 @@ export default function Register() {
       subtitle="A mobile number, an email, and the bank that holds the account."
       footer={
         <>
-          Already have an account? <Link to="/login" className="font-semibold text-white underline decoration-success decoration-2 underline-offset-4">Sign in</Link>
+          Already have an account? <Link to="/login" className="font-semibold text-brand underline decoration-brand decoration-2 underline-offset-4">Sign in</Link>
           {' · '}
-          <Link to="/forgot" className="text-white/70 underline decoration-white/30 underline-offset-4 hover:text-white">Forgot password?</Link>
+          <Link to="/forgot" className="text-muted underline decoration-line underline-offset-4 hover:text-ink">Forgot password?</Link>
         </>
       }
     >
@@ -91,16 +94,16 @@ export default function Register() {
         <div>
           <label className="label" htmlFor="email">Email address</label>
           <input id="email" type="email" className={`input ${touched && !emailOk ? 'border-danger' : ''}`} placeholder="you@gmail.com" value={form.email} onChange={update('email')} autoComplete="email" />
-          <p className="mt-2 t-xs text-white/40">One account per email. The code goes here.</p>
+          <p className="mt-2 text-[11px] text-muted">One account per email. The code goes here.</p>
         </div>
         <div>
           <label className="label" htmlFor="password">Password</label>
           <input id="password" type="password" className="input" value={form.password} onChange={update('password')} autoComplete="new-password" />
           <div className="mt-2 flex items-center gap-1.5">
             {[0, 1, 2, 3].map((step) => (
-              <span key={step} className="h-1.5 flex-1 rounded-full" style={{ background: form.password && score > step ? STRENGTH_COLOR[score] : 'rgba(255,255,255,.14)' }} />
+              <span key={step} className="h-1.5 flex-1 rounded-full" style={{ background: form.password && score > step ? BAR_COLOR[score] : 'var(--color-line)' }} />
             ))}
-            <span className="ms-1 w-16 t-2xs" style={{ color: form.password ? STRENGTH_COLOR[score] : 'rgba(255,255,255,.35)' }}>
+            <span className="ms-1 w-16 text-[11px]" style={{ color: form.password ? BAR_COLOR[score] : 'var(--color-muted)' }}>
               {form.password ? STRENGTH_LABEL[score] : ''}
             </span>
           </div>
@@ -109,10 +112,10 @@ export default function Register() {
           <label className="label" htmlFor="confirm">Confirm password</label>
           <input id="confirm" type="password" className={`input ${form.confirm && !matches ? 'border-danger' : ''}`} value={form.confirm} onChange={update('confirm')} autoComplete="new-password" />
           {form.confirm ? (
-            <p className={`mt-1 text-[11.5px] ${matches ? 'text-success' : 'text-danger'}`}>{matches ? 'Passwords match' : 'Passwords do not match yet'}</p>
+            <p className={`mt-1 text-[13px] ${matches ? 'text-success' : 'text-danger'}`}>{matches ? 'Passwords match' : 'Passwords do not match yet'}</p>
           ) : null}
         </div>
-        {error ? <p className="t-sm text-danger">{error}</p> : null}
+        {error ? <p className="text-[13px] text-danger">{error}</p> : null}
         <button className="btn btn-primary w-full" disabled={busy}>{busy ? <Spinner /> : 'Create account'}</button>
       </form>
     </LoginShell>

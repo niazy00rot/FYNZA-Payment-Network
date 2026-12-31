@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import LoginShell from '../components/LoginShell';
 import { Spinner } from '../components/ui';
@@ -11,8 +11,10 @@ import { Spinner } from '../components/ui';
  */
 export default function Forgot() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const handed = location.state ?? {};
   const [step, setStep] = useState('phone');
-  const [accountNumber, setAccountNumber] = useState('');
+  const [accountNumber, setAccountNumber] = useState(String(handed.identifier ?? '').replace(/\s/g, ''));
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -37,12 +39,23 @@ export default function Forgot() {
 
   const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
-  const ask = async (event) => {
-    event.preventDefault();
+  // Arriving from the sign-in screen with the number or email already typed:
+  // asking for it again is a step nobody needs, so the code is sent straight
+  // away and the screen opens on the code with the masked address on it.
+  useEffect(() => {
+    const handedIdentifier = String(handed.identifier ?? '').replace(/\s/g, '');
+    if (!handedIdentifier || handedIdentifier.length < 6) return;
+    ask(null, handedIdentifier);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const ask = async (event, explicit) => {
+    if (event?.preventDefault) event.preventDefault();
+    const identifier = (explicit ?? accountNumber).replace(/\s/g, '');
     setError(null);
     setBusy(true);
     try {
-      const result = await api.forgotPassword(accountNumber);
+      const result = await api.forgotPassword(identifier);
       setStep('reset');
       setLeft(result?.expiresInSeconds ?? 300);
       setCooldown(30);
@@ -90,19 +103,19 @@ export default function Forgot() {
             ? `The code went to ${maskedEmail}.`
             : 'The code went to the email on this account.'
       }
-      footer={<Link to="/login" className="text-white/70 underline decoration-white/30 underline-offset-4 hover:text-white">Back to sign in</Link>}
+      footer={<Link to="/login" className="text-muted underline decoration-line underline-offset-4 hover:text-ink">Back to sign in</Link>}
     >
       {step === 'phone' ? (
         <form onSubmit={ask} className="space-y-4">
           <div>
-            <label className="label" htmlFor="accountNumber">Mobile number</label>
+            <label className="label" htmlFor="accountNumber">Mobile number or email</label>
             <input id="accountNumber" className="input num" inputMode="numeric" autoComplete="off" placeholder="01122711313" value={accountNumber} onChange={(event) => setAccountNumber(event.target.value.replace(/\s/g, ''))} required />
           </div>
-          {error ? <p className="t-sm text-danger">{error}</p> : null}
+          {error ? <p className="text-[13px] text-danger">{error}</p> : null}
           <button className="btn btn-primary w-full" disabled={busy || accountNumber.replace(/\s/g, '').length < 6}>
             {busy ? <Spinner /> : 'Send the code'}
           </button>
-          <p className="t-xs text-white/45">For your safety the answer is the same whether or not that number exists.</p>
+          <p className="text-[11px] text-muted">For your safety the answer is the same whether or not that number exists.</p>
         </form>
       ) : (
         <form onSubmit={reset} className="space-y-4">
@@ -118,22 +131,22 @@ export default function Forgot() {
             <label className="label" htmlFor="confirmPassword">Confirm new password</label>
             <input id="confirmPassword" type="password" className="input" autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} minLength={8} required />
           </div>
-          {error ? <p className="t-sm text-danger">{error}</p> : null}
+          {error ? <p className="text-[13px] text-danger">{error}</p> : null}
           <button className="btn btn-primary w-full" disabled={busy || code.length !== 6 || password.length < 8}>
             {busy ? <Spinner /> : 'Change the password'}
           </button>
-          <div className="flex items-center justify-between t-xs text-white/45">
+          <div className="flex items-center justify-between text-[11px] text-muted">
             <button
               type="button"
-              className="link-quiet"
-              onClick={ask}
+              className="text-[13px] text-muted underline decoration-line underline-offset-4 hover:text-ink disabled:opacity-50"
+              onClick={() => { setStep('phone'); setError(null); setNotice(null); }}
               disabled={busy || cooldown > 0}
             >
-              {cooldown > 0 ? `Send a new code in ${cooldown}s` : 'Send a new code'}
+              Use a different number
             </button>
             <span>{left ? `Expires in ${clock(left)}` : 'Code expired'}</span>
           </div>
-          <p className="t-xs text-white/40">Every device signed in to this account is signed out once the password changes.</p>
+          <p className="text-[11px] text-muted">Every device signed in to this account is signed out once the password changes.</p>
         </form>
       )}
     </LoginShell>

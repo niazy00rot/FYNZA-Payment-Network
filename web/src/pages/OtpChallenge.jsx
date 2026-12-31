@@ -90,7 +90,7 @@ export default function OtpChallenge() {
       EMAIL_ALREADY_VERIFIED: 'That address is already confirmed.',
       UNAUTHORIZED: 'Sign in again to change the address.',
     };
-    setError(known[err.code] ?? err.body?.message ?? fallback);
+    setError(known[err.code] ?? fallback);
   };
 
   const send = async (event) => {
@@ -173,7 +173,7 @@ export default function OtpChallenge() {
             <label className="label" htmlFor="phone">Mobile number on the account</label>
             <input id="phone" className="input num" inputMode="numeric" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} required />
           </div>
-          {error ? <p className="t-sm text-danger">{error}</p> : null}
+          {error ? <p className="text-[13px] text-danger">{error}</p> : null}
           <button className="btn btn-primary w-full" disabled={busy || retryIn > 0 || phone.replace(/\s/g, '').length < 10}>
             {busy ? <Spinner /> : retryIn > 0 ? `Try again in ${clock(retryIn)}` : 'Send the code'}
           </button>
@@ -182,10 +182,10 @@ export default function OtpChallenge() {
         <form onSubmit={verify} className="space-y-4">
           <div className="rounded-xl border border-white/10 bg-white/5 px-3 py-2.5">
             <div className="text-[11px] font-semibold uppercase tracking-[.14em] text-white/40">Sent to</div>
-            <div className="mt-1 break-all text-[13.5px] text-white">{sentTo ?? 'the email on this account'}</div>
+            <div className="mt-1 break-all text-[13px] text-white">{sentTo ?? 'the email on this account'}</div>
             <button
               type="button"
-              className="mt-1.5 text-[12px] text-white/55 underline decoration-white/25 underline-offset-4 hover:text-white"
+              className="otp-quiet-action mt-1.5 text-[13px] text-white/55 underline decoration-white/25 underline-offset-4 hover:text-white"
               onClick={() => { setEditing((open) => !open); setError(null); setMessage(null); }}
             >
               {editing ? 'Keep this address' : 'Wrong address? Edit and resend'}
@@ -212,8 +212,9 @@ export default function OtpChallenge() {
             <label className="label" htmlFor="code">Code from the email</label>
             <input id="code" className="input num text-center tracking-[0.4em]" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="000000" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} required />
           </div>
-          {error ? <p className="t-sm text-danger">{error}</p> : null}
-          {message ? <p className="t-sm text-success">{message}</p> : null}
+          {error || message ? (
+            <p className={`text-[13px] ${error ? 'text-danger' : 'text-success'}`}>{[error, message].filter(Boolean).join(' ')}</p>
+          ) : null}
           <button className="btn btn-primary w-full" disabled={busy || code.length !== 6 || done}>
             {busy ? <Spinner /> : done ? 'Verified' : 'Confirm the email'}
           </button>
@@ -222,18 +223,18 @@ export default function OtpChallenge() {
               Go to sign in
             </button>
           ) : null}
-          <div className="flex items-center justify-between t-xs text-white/45">
+          <div className="flex items-center justify-between text-[11px] text-white/45">
             <button
               type="button"
-              className="link-quiet"
+              className="text-[13px] text-white/70 underline decoration-white/25 underline-offset-4 hover:text-white disabled:opacity-50"
               onClick={send}
               disabled={busy || cooldown > 0 || retryIn > 0}
             >
               {retryIn > 0 ? `Send a new code in ${clock(retryIn)}` : cooldown > 0 ? `Send a new code in ${cooldown}s` : 'Send a new code'}
             </button>
-            <span>{left ? `Expires in ${clock(left)}` : 'Code expired'}</span>
+            <span className={left ? 'otp-expiry' : 'otp-expiry otp-expiry--done'}>{left ? `Expires in ${clock(left)}` : 'Code expired'}</span>
           </div>
-          <button type="button" className="t-xs text-white/40 underline decoration-white/20 underline-offset-4 hover:text-white" onClick={() => { setStage('request'); setCode(''); setMessage(null); setEditing(false); }}>
+          <button type="button" className="otp-quiet-link text-[11px] text-white/40 underline decoration-white/20 underline-offset-4 hover:text-white" onClick={() => { setStage('request'); setCode(''); setMessage(null); setEditing(false); }}>
             Use a different number
           </button>
         </form>

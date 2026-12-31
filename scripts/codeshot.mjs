@@ -1,0 +1,30 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const page=await browser.newPage();
+await page.setCacheEnabled(false);
+await page.setViewport({width:430,height:900,deviceScaleFactor:2});
+await page.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+// 1. a real sign-up, so the code step is reached with a live code
+await page.goto(`${B}/register`,{waitUntil:'networkidle2'}); await wait(900);
+await page.type('#fullName','Yara Saleh');
+await page.type('#phone','01111100003');
+await page.click('#bankId'); await wait(400);
+await page.evaluate(()=>{ const b=[...document.querySelectorAll('li[role=option] button')].find(n=>/Delta Bank/i.test(n.textContent)); b && b.click(); });
+await wait(300);
+await page.type('#email','demo+cust16@gmail.com');
+await page.type('#password','Fynza#2026');
+await page.type('#confirm','Fynza#2026');
+await page.evaluate(()=>{ const b=[...document.querySelectorAll('button')].find(n=>/Open|Create|Continue|Sign up/i.test(n.textContent)); b && b.click(); });
+await wait(3000);
+await page.screenshot({path:'/downloads/suite-signup-code.png'});
+console.log('signup ::', page.url(), '::', await page.evaluate(()=>document.body.innerText.replace(/\n/g,' | ').slice(0,240)));
+// 2. the reset code step beside it
+await page.goto(`${B}/forgot`,{waitUntil:'networkidle2'}); await wait(800);
+await page.type('#accountNumber','01122711313');
+await page.evaluate(()=>{ const b=[...document.querySelectorAll('button')].find(n=>/Send the code/i.test(n.textContent)); b && b.click(); });
+await wait(2500);
+await page.screenshot({path:'/downloads/suite-reset-code.png'});
+console.log('reset ::', await page.evaluate(()=>document.body.innerText.replace(/\n/g,' | ').slice(0,200)));
+await browser.close();

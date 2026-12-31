@@ -86,6 +86,10 @@ create table if not exists account_flags (
  * existing database upgrades in place without losing data.
  */
 export const CENTRAL_SCHEMA_EXT = `
+-- A transfer can now be held for a security check instead of settling.
+alter table transfers drop constraint if exists transfers_status_check;
+alter table transfers add constraint transfers_status_check
+  check (status in ('pending','settled','refused','failed','held'));
 alter table users add column if not exists role text not null default 'user';
 alter table users add column if not exists status text not null default 'active';
 alter table users add column if not exists deleted_at timestamptz;
@@ -195,9 +199,104 @@ create table if not exists security_alerts (
 );
 create index if not exists security_alerts_user_idx on security_alerts (user_id, created_at desc);
 create index if not exists security_alerts_status_idx on security_alerts (status, created_at desc);
+alter table security_alerts add column if not exists review_state text not null default 'new';
+alter table security_alerts add column if not exists reviewed_at timestamptz;
+alter table security_alerts add column if not exists reviewed_by text;
+create index if not exists security_alerts_review_idx on security_alerts (review_state, created_at desc);
+alter table security_alerts add column if not exists customer_name text;
+alter table security_alerts add column if not exists customer_phone text;
+alter table security_alerts drop constraint if exists security_alerts_status_check;
+alter table security_alerts add constraint security_alerts_status_check check (status in ('open','released','closed'));
+
+-- What operators actually ask the console, and what it answered. The box parses
+-- in the page, so this is the only record of the questions it could not answer.
+create table if not exists ask_log (
+  id         text primary key,
+  user_id    text,
+  phone      text,
+  question   text not null,
+  answer     text,
+  understood boolean not null default true,
+  matched    text,
+  elapsed_ms integer,
+  created_at timestamptz not null default now()
+);
+create index if not exists ask_log_created_idx on ask_log (created_at desc);
+
+-- How hard a rule bites. A value an operator can see and change, not something
+-- buried in code: high stops the money, medium lets it move and raises an alert
+-- for review, low only writes to the log.
+create table if not exists rule_settings (
+  rule       text primary key,
+  severity   text not null default 'medium' check (severity in ('high','medium','low')),
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+insert into rule_settings (rule, severity) values
+  ('MANY_SENDERS_ONE_ACCOUNT', 'high'),
+  ('YOUNG_ACCOUNT_LARGE_TRANSFER', 'high'),
+  ('CIRCULAR_FLOW', 'high'),
+  ('SINGLE_ACCOUNT_MULTIPLE_RECIPIENTS', 'high'),
+  ('SMURFING', 'medium'),
+  ('PASS_THROUGH', 'medium'),
+  ('DORMANT_ACCOUNT_WAKES', 'medium'),
+  ('REPEATED_ROUTE', 'medium'),
+  ('UNUSUAL_HOUR', 'medium'),
+  ('REPEATED_FAILURES', 'medium'),
+  ('RAPID_DRAIN', 'high'),
+  ('SAME_DAY_CLUSTER', 'high'),
+  ('THRESHOLD_AVOIDANCE', 'medium'),
+  ('NEW_BENEFICIARY_LARGE_FIRST', 'medium'),
+  ('REPEATED_IDENTICAL_AMOUNT', 'medium'),
+  ('CARD_SECOND_ADDED', 'high'),
+  ('CARD_REPLACED', 'high'),
+  ('PROBE_BURST', 'medium')
+on conflict (rule) do nothing;
 `;
 
 export const IDENTITY_SCHEMA = `
+-- Transfer keys: one image per account, carrying a QR payload with a secret
+-- token. Only the SHA-256 of the token is kept, never the image.
+create table if not exists transfer_keys (
+  id             text primary key,
+  user_id        text not null,
+  account_number text,
+  token_hash     text not null,
+  issued_at      timestamptz not null default now(),
+  superseded_at  timestamptz
+);
+-- The balance PIN (a credential: hash only) and the locked savings wallet.
+alter table users add column if not exists pin_hash text;
+alter table users add column if not exists pin_set_at timestamptz;
+alter table users add column if not exists pin_attempts int not null default 0;
+alter table users add column if not exists pin_locked_until timestamptz;
+alter table users add column if not exists pin_verified_at timestamptz;
+alter table users add column if not exists savings_account_number text;
+
+create table if not exists savings_vaults (
+  id                     text primary key,
+  user_id                text not null,
+  account_number         text not null,
+  savings_account_number text not null,
+  principal_minor        bigint not null check (principal_minor > 0),
+  lock_months            int not null check (lock_months in (1,3,6,12)),
+  locked_until           timestamptz not null,
+  reference              text not null unique,
+  status                 text not null default 'locked' check (status in ('locked','released')),
+  created_at             timestamptz not null default now(),
+  released_at            timestamptz
+);
+create index if not exists savings_vaults_user_idx on savings_vaults (user_id, created_at desc);
+
+create index if not exists transfer_keys_user_idx on transfer_keys (user_id, issued_at desc);
+create index if not exists transfer_keys_hash_idx on transfer_keys (token_hash);
+-- Account verification: a new account can neither send nor receive until a card
+-- in the holder's name has been read and matched. Existing rows are verified, so
+-- the seeded demo accounts keep working.
+alter table users add column if not exists verification_state text not null default 'verified';
+alter table users add column if not exists verified_at timestamptz;
+alter table users add column if not exists verification_name text;
+alter table users add column if not exists verification_engine text;
 create table if not exists identity_documents (
   id              text primary key,
   user_id         text not null,

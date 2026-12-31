@@ -1,3 +1,4 @@
+import { buildCodeEmail } from './mailer';
 import type { Pool } from '../shared/db';
 import type { Logger } from '../shared/logger';
 import { DAILY_LIMIT_MINOR, SEEDED_DAILY_LIMIT_MINOR, SEEDED_PHONES, BANKS, type BankId } from '../shared/config';
@@ -7,7 +8,7 @@ import { codeHash, OTP_MAX_ATTEMPTS, OTP_TTL_SECONDS } from './otp';
 
 interface Transport {
   isConfigured(): boolean;
-  send(message: { to: string; subject: string; text: string }): Promise<void>;
+  send(message: { to: string; subject: string; text: string; html?: string; attachments?: { filename: string; content: Buffer; cid?: string }[] }): Promise<void>;
 }
 
 export const OTP_PURPOSES = { transfer: 'transfer_confirm', limit: 'limit_change', reset: 'reset_password' } as const;
@@ -68,16 +69,32 @@ export async function issueCode(
     expiresAt,
     user.id,
   ]);
+  // Test data only. Accounts flagged is_test_data have the code they were issued
+  // captured here, so a QA pass can finish the flow without a real mailbox.
+  const { rows: flagRows } = await pool.query(`select is_test_data from users where id = $1`, [user.id]);
+  if (flagRows[0]?.is_test_data) {
+    await pool.query(
+      `insert into qa_code_capture (id, user_id, phone, purpose, code) values ($1,$2,$3,$4,$5)`,
+      [`qa_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`, user.id, user.phone, purpose, code],
+    );
+  }
   const label =
     purpose === OTP_PURPOSES.limit
       ? 'change your daily transfer limit'
       : purpose === OTP_PURPOSES.reset
         ? 'reset your password'
         : 'confirm a new recipient';
+  // Same shell, same font, same layout as the sign-up code: only the words change.
+  const designed = buildCodeEmail({
+    code,
+    minutes: Math.round(OTP_TTL_SECONDS / 60),
+    purpose: purpose === OTP_PURPOSES.limit ? 'limit_change' : purpose === OTP_PURPOSES.reset ? 'reset_password' : 'new_recipient',
+  });
   await transport.send({
     to: user.email,
     subject: `Your FYNZA code to ${label}`,
     text: `Your FYNZA code is ${code}. It expires in ${Math.round(OTP_TTL_SECONDS / 60)} minutes and can be used once.`,
+    html: designed.html,
   });
   logger.info(`confirmation code handed to the mail transport for ${user.phone.slice(0, 4)}***`);
   return { ok: true, expiresInSeconds: OTP_TTL_SECONDS, sentTo: user.email.replace(/^(.).*(@.*)$/, '$1***$2') };
@@ -130,58 +147,121 @@ export interface BankBook {
   varianceCreditsMinor: number;
   accounts: number;
   balances: boolean;
+  networkMovements: number;
+  otherMovements: number;
+  otherMinor: number;
+  missingRefs: number;
+  unexplainedRefs: number;
 }
 
+/**
+ * The two books only answer the same question when they are asked about the
+ * same money. A bank ledger holds the day's funding and opening balances next
+ * to the payment network's traffic, while the transfer book holds transfers
+ * only, so comparing their totals measured the seed money and reported it as a
+ * gap. This compares movements against movements: every transfer the centre
+ * settled for the day is looked up in the bank's own ledger by reference, and
+ * only those rows are compared. The rest of the ledger - funding, top-ups,
+ * demo traffic - is reported separately and never counted as a gap. A transfer
+ * that settled in the centre but never reached the bank, or reached it for a
+ * different amount, still turns the page red.
+ */
 export async function buildReconciliation(pool: Pool, network: NetworkClient, day: string) {
+  const book = await pool.query<{ reference: string; from_bank: string; to_bank: string; amount_minor: string }>(
+    `select reference, from_bank, to_bank, amount_minor
+       from transfers
+      where status = 'settled' and (created_at at time zone 'UTC')::date = $1::date`,
+    [day],
+  );
+
+  // families that are not the payment network's own book-keeping
+  const isFunding = (ref: string) => /^(SEED-|TOPUP-|FUND-|TREASURY-|SIM)/.test(ref);
+
   const banks: BankBook[] = [];
   for (const bankId of Object.keys(BANKS) as BankId[]) {
-    const book = await network.bankReconciliation(bankId, day);
-    const ledger = await pool.query<{ debits: string | null; credits: string | null }>(
-      `select
-         coalesce(sum(case when from_bank = $1 then amount_minor end), 0)::text as debits,
-         coalesce(sum(case when to_bank = $1 then amount_minor end), 0)::text as credits
-        from transfers
-       where status = 'settled' and created_at::date = $2::date`,
-      [bankId, day],
-    );
-    const ledgerDebits = Number(ledger.rows[0]?.debits ?? 0);
-    const ledgerCredits = Number(ledger.rows[0]?.credits ?? 0);
+    const ledger: any = await network.bankReconciliation(bankId, day);
+    const rows: { ref: string; debitsMinor: number; creditsMinor: number }[] = Array.isArray(ledger?.byRef) ? ledger.byRef : [];
+    const expected = book.rows.filter((row) => row.from_bank === bankId || row.to_bank === bankId);
+    const expectedRefs = new Set(expected.map((row) => row.reference));
+    const seen = new Set(rows.filter((row) => expectedRefs.has(row.ref)).map((row) => row.ref));
+
+    const networkRows = rows.filter((row) => expectedRefs.has(row.ref));
+    const bankDebits = networkRows.reduce((sum, row) => sum + Number(row.debitsMinor ?? 0), 0);
+    const bankCredits = networkRows.reduce((sum, row) => sum + Number(row.creditsMinor ?? 0), 0);
+
+    const bookDebits = expected.filter((row) => row.from_bank === bankId).reduce((sum, row) => sum + Number(row.amount_minor), 0);
+    const bookCredits = expected.filter((row) => row.to_bank === bankId).reduce((sum, row) => sum + Number(row.amount_minor), 0);
+
+    const otherRows = rows.filter((row) => !expectedRefs.has(row.ref) && isFunding(row.ref));
+    const unexplained = rows.filter((row) => !expectedRefs.has(row.ref) && !isFunding(row.ref));
+    const missing = [...expectedRefs].filter((ref) => !seen.has(ref));
+
     banks.push({
       bankId,
       bankName: BANKS[bankId].name,
-      openingMinor: book.openingMinor,
-      debitsMinor: book.debitsMinor,
-      creditsMinor: book.creditsMinor,
-      closingMinor: book.closingMinor,
-      ledgerDebitsMinor: ledgerDebits,
-      ledgerCreditsMinor: ledgerCredits,
-      varianceDebitsMinor: book.debitsMinor - ledgerDebits,
-      varianceCreditsMinor: book.creditsMinor - ledgerCredits,
-      accounts: book.accounts,
-      balances:
-        book.debitsMinor - ledgerDebits === 0 &&
-        book.creditsMinor - ledgerCredits === 0 &&
-        book.openingMinor + book.creditsMinor - book.debitsMinor === book.closingMinor,
+      openingMinor: Number(ledger?.openingMinor ?? 0),
+      debitsMinor: bankDebits,
+      creditsMinor: bankCredits,
+      closingMinor: Number(ledger?.closingMinor ?? 0),
+      ledgerDebitsMinor: bookDebits,
+      ledgerCreditsMinor: bookCredits,
+      varianceDebitsMinor: bookDebits - bankDebits,
+      varianceCreditsMinor: bookCredits - bankCredits,
+      accounts: Number(ledger?.accounts ?? 0),
+      balances: bookDebits - bankDebits === 0 && bookCredits - bankCredits === 0 && missing.length === 0 && unexplained.length === 0,
+      networkMovements: networkRows.length,
+      otherMovements: otherRows.length,
+      otherMinor: otherRows.reduce((sum, row) => sum + Number(row.creditsMinor ?? 0) - Number(row.debitsMinor ?? 0), 0),
+      missingRefs: missing.length,
+      unexplainedRefs: unexplained.length,
     });
   }
+
+  // Cash is the one thing that legitimately changes the amount of money in the
+  // system: a deposit arrives from outside, a withdrawal leaves it.
+  const cash = await pool.query<{ deposits: string; deposit_minor: string; withdrawals: string; withdrawal_minor: string }>(
+    `select count(*) filter (where from_bank = 'cash')::text as deposits,
+            coalesce(sum(case when from_bank = 'cash' then amount_minor end), 0)::text as deposit_minor,
+            count(*) filter (where to_bank = 'cash')::text as withdrawals,
+            coalesce(sum(case when to_bank = 'cash' then amount_minor end), 0)::text as withdrawal_minor
+       from transfers
+      where status = 'settled' and (created_at at time zone 'UTC')::date = $1::date`,
+    [day],
+  );
+  const cashInMinor = Number(cash.rows[0]?.deposit_minor ?? 0);
+  const cashOutMinor = Number(cash.rows[0]?.withdrawal_minor ?? 0);
+  const cashDeposits = Number(cash.rows[0]?.deposits ?? 0);
+  const cashWithdrawals = Number(cash.rows[0]?.withdrawals ?? 0);
+
   const total = (pick: (b: BankBook) => number) => banks.reduce((sum, b) => sum + pick(b), 0);
-  const totalOpening = total((b) => b.openingMinor);
-  const totalClosing = total((b) => b.closingMinor);
   const totalDebits = total((b) => b.debitsMinor);
   const totalCredits = total((b) => b.creditsMinor);
   return {
     day,
     generatedAt: new Date().toISOString(),
+    basis: 'payment network movements, matched by transfer reference',
     banks,
     system: {
-      openingMinor: totalOpening,
+      openingMinor: total((b) => b.openingMinor),
       debitsMinor: totalDebits,
       creditsMinor: totalCredits,
-      closingMinor: totalClosing,
+      closingMinor: total((b) => b.closingMinor),
       moneyCreatedMinor: totalCredits - totalDebits,
-      unchanged: totalClosing === totalOpening && totalCredits === totalDebits,
+      cashInMinor,
+      cashOutMinor,
+      cashDeposits,
+      cashWithdrawals,
+      cashNetMinor: cashInMinor - cashOutMinor,
+      // the change in total money must be exactly the cash that crossed the counter
+      cashExplainsGap: totalCredits - totalDebits === cashInMinor - cashOutMinor,
+      // money that crossed the counter is explained cash, not money created
+      unchanged: totalCredits - totalDebits === cashInMinor - cashOutMinor,
+      otherLedgerMinor: total((b) => b.otherMinor),
+      otherLedgerMovements: total((b) => b.otherMovements),
     },
-    balances: banks.every((b) => b.balances) && totalClosing === totalOpening && totalCredits === totalDebits,
+    balances:
+      banks.every((b) => b.balances) &&
+      totalCredits - totalDebits === cashInMinor - cashOutMinor,
   };
 }
 
@@ -214,5 +294,5 @@ export function describeAddress(ip: string | null | undefined): string {
   const value = ip.replace(/^::ffff:/, '');
   if (value === '::1' || value === '127.0.0.1') return 'This machine (loopback)';
   if (/^10\./.test(value) || /^192\.168\./.test(value) || /^172\.(1[6-9]|2\d|3[01])\./.test(value)) return 'Private network';
-  return `Public address ${value}`;
+  return `Network address ${value}, as FYNZA saw it`;
 }

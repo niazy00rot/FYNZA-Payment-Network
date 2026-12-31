@@ -3,24 +3,56 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#F5F7FC" />
+    <meta name="theme-color" content="#2a1238" />
     <meta name="description" content="FYNZA — a simulated instant payment network across five banks" />
     <title>FYNZA — Instant payment network</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230E1B3D'/%3E%3Cpath d='M18 24h28M32 24v18' stroke='%2319C29A' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='18' cy='24' r='5' fill='%235B3DF5'/%3E%3Ccircle cx='46' cy='24' r='5' fill='%235B3DF5'/%3E%3C/svg%3E" />
-    <link rel="preload" href="/fonts/plex-latin-400.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/plex-latin-600.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%235B3DF5'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23ffffff'/%3E%3C/svg%3E" />
+    <link rel="preload" href="/fonts/inter-latin-400.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/inter-latin-600.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts/fonts.css" />
+    <link rel="stylesheet" href="/fa/css/all.min.css" />
+    <link rel="preload" href="/fonts2/poppins-v24-latin-700.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts2/jetbrains-mono-v24-latin-regular.woff2" as="font" type="font/woff2" crossorigin />
+      <!-- presentation mode for report screenshots: ?mask=1 replaces phone and account numbers with the report's masking -->
     <script>
-      // apply dark mode before first paint
+      /* fynza-mask-mode */
       (function () {
-        try {
-          var saved = localStorage.getItem('transec.theme');
-          var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-          if (dark) document.documentElement.classList.add('dark');
-        } catch (e) {}
+        if (!/[?&]mask=1/.test(location.search)) return;
+        var maskText = function (t) {
+          return t
+            .replace(/\b(01\d{9})\b/g, function (m) { return m.slice(0, 3) + '\u2022\u2022\u2022\u2022\u2022' + m.slice(-2); })
+            .replace(/\b(\d{12})\b/g, function (m) { return '\u2022\u2022\u2022\u2022' + m.slice(-4); })
+            .replace(/\b(01\d{2})[\s-]?(\d{3})[\s-]?(\d{4})\b/g, function (m, a, b, c) { return a + '\u2022\u2022\u2022\u2022\u2022' + c.slice(-2); });
+        };
+        var walk = function (node) {
+          if (node.nodeType === 3) {
+            if (node.nodeValue && /01\d{9}|\d{12}/.test(node.nodeValue)) node.nodeValue = maskText(node.nodeValue);
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
+          if (node.attributes) for (var i = 0; i < node.attributes.length; i++) {
+            var a = node.attributes[i];
+            if (a.value && /01\d{9}|\d{12}/.test(a.value)) a.value = maskText(a.value);
+          }
+          for (var j = 0; j < node.childNodes.length; j++) walk(node.childNodes[j]);
+        };
+        var start = function () {
+          var sweep = function () { walk(document.body); };
+          sweep();
+          // React rewrites text in place, which arrives as a characterData mutation on the text node:
+          // walk that node's parent, and any added subtree, so the frame is masked without timers
+          new MutationObserver(function (muts) {
+            muts.forEach(function (m) {
+              if (m.type === 'characterData' && m.target && m.target.parentNode) walk(m.target.parentNode);
+              else m.addedNodes.forEach(walk);
+            });
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
       })();
     </script>
-  </head>
+</head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>

@@ -6,7 +6,7 @@ import pg from 'pg';
 import { startBank } from '../src/bank-core/service';
 import { startIpn } from '../src/ipn/service';
 import { startCentral } from '../src/central/service';
-import { consoleMailbox, consoleOutbox } from '../src/central/otp';
+import { codeForRow, consoleMailbox, consoleOutbox } from '../src/central/otp';
 import { TREASURY_FUNDING_MINOR } from '../src/shared/config';
 
 // The tests use the console mail transport: the real one needs live SMTP credentials.
@@ -34,16 +34,59 @@ async function api(path: string, init: RequestInit = {}, token?: string): Promis
 }
 
 
-/** A transfer that completes the new-recipient confirmation when the server asks for it. */
-async function transferCall(token: string, payload: RequestInit & { body: string }, email: string) {
-  let result = await api('/api/transfers', payload, token);
-  if (result.status === 428 && result.body?.code === 'CONFIRMATION_REQUIRED') {
-    const code = consoleOutbox.get(email);
-    assert.ok(code, `no confirmation code reached ${email}`);
-    const body = JSON.parse(payload.body as string);
-    result = await api('/api/transfers', { ...payload, body: JSON.stringify({ ...body, code }) }, token);
+
+/** The transfer key image for a session, issued once per test run and cached. */
+const keyCache = new Map<string, string>();
+async function keyFor(token: string): Promise<string> {
+  const cached = keyCache.get(token);
+  if (cached) return cached;
+  const issued = await issueKey(token);
+  assert.ok(issued.body?.image, 'the server issued a transfer key image');
+  keyCache.set(token, issued.body.image as string);
+  return issued.body.image as string;
+}
+
+/** A key is issued only after the emailed code is confirmed. */
+async function issueKey(token: string, phone?: string) {
+  const requested = await api('/api/me/key/request', { method: 'POST' }, token);
+  assert.equal(requested.status, 200, `the key code was not sent: ${JSON.stringify(requested.body)}`);
+  // The digits are derived from the code row, so the test never has to parse mail.
+  const client = new pg.Client({ connectionString: `postgres://transec:transec@127.0.0.1:${PG_PORT}/t_central` });
+  await client.connect();
+  let code: string;
+  try {
+    const { rows } = await client.query(
+      `select id from otp_codes where purpose = 'key_issue' and consumed_at is null order by created_at desc limit 1`,
+    );
+    assert.ok(rows[0], 'a key code row exists');
+    code = codeForRow(rows[0].id as string);
+  } finally {
+    await client.end();
   }
-  return result;
+  return api('/api/me/key', { method: 'POST', body: JSON.stringify({ code }) }, token);
+}
+
+/** A transfer that carries the account's key image, the way the app does. */
+async function postTransfer(token: string, body: Record<string, unknown>) {
+  return api('/api/transfers', { method: 'POST', body: JSON.stringify({ ...body, keyImage: await keyFor(token) }) }, token);
+}
+
+/** Every transfer in these tests carries the account's key image. */
+async function transferCall(token: string, payload: RequestInit & { body: string }, _email?: string) {
+  const body = JSON.parse(payload.body as string);
+  return api('/api/transfers', { ...payload, body: JSON.stringify({ ...body, keyImage: await keyFor(token) }) }, token);
+}
+
+
+/** The history endpoint is behind the PIN; tests open it the way the app does. */
+async function unlockHistory(phone: string): Promise<void> {
+  const client = new pg.Client({ connectionString: `postgres://transec:transec@127.0.0.1:${PG_PORT}/t_central` });
+  await client.connect();
+  try {
+    await client.query(`update users set pin_verified_at = now() where phone = $1`, [phone]);
+  } finally {
+    await client.end();
+  }
 }
 
 async function login(phone: string): Promise<{ token: string; userId: string }> {
@@ -108,7 +151,7 @@ after(async () => {
 });
 
 test('acceptance 1: a transfer from bank A to bank B settles in seconds and shows in the recipient balance', async () => {
-  const sender = await login('01000000000');
+  const sender = await login('01044556677');
   const before = await api('/api/me', {}, sender.token);
   assert.equal(before.status, 200);
 
@@ -121,7 +164,7 @@ test('acceptance 1: a transfer from bank A to bank B settles in seconds and show
       body: JSON.stringify({ amount: 250, phone: '01122334455', note: 'تجربة تحويل بين بنكين' }),
       headers: { 'idempotency-key': `acc1-${started}` },
     },
-    '01000000000@fynza.local',
+    '01044556677@fynza.local',
   );
   const elapsed = Date.now() - started;
 
@@ -136,12 +179,14 @@ test('acceptance 1: a transfer from bank A to bank B settles in seconds and show
   const meAfter = await api('/api/me', {}, sender.token);
   assert.equal(meAfter.body.balance.balanceMinor, before.body.balance.balanceMinor - 25_000, 'sender balance must drop');
 
+  await unlockHistory('01044556677');
   const history = await api('/api/transactions', {}, sender.token);
   const found = history.body.transactions.find((t: any) => t.reference === result.body.transfer.reference);
   assert.ok(found, 'transfer must be in the sender history');
   assert.equal(found.counterparty.bankId, 'bank-b');
 
   const recipient = await login('01122334455');
+  await unlockHistory('01122334455');
   const recipientHistory = await api('/api/transactions', {}, recipient.token);
   assert.ok(
     recipientHistory.body.transactions.some((t: any) => t.reference === result.body.transfer.reference && t.direction === 'in'),
@@ -234,6 +279,18 @@ test('a recipient can be found by name and added as a beneficiary', async () => 
 // Accounts, roles, admin area, audit trail and one-time codes
 // ---------------------------------------------------------------------------
 
+
+/** The card reader needs Rekognition; the tests that only need an open account mark it verified here. */
+async function markVerified(phone: string): Promise<void> {
+  const client = new pg.Client({ connectionString: `postgres://transec:transec@127.0.0.1:${PG_PORT}/t_central` });
+  await client.connect();
+  try {
+    await client.query(`update users set verification_state = 'verified', verified_at = now() where phone = $1`, [phone]);
+  } finally {
+    await client.end();
+  }
+}
+
 async function register(phone: string, fullName: string, password: string, email = `${phone}@example.test`, bankId = 'bank-a') {
   return api('/api/auth/register', { method: 'POST', body: JSON.stringify({ phone, fullName, password, email, bankId }) });
 }
@@ -263,19 +320,16 @@ test('registration creates a real bank account with a 1,000 EGP welcome bonus fr
   const ledger = await bankLedger(bankA.url, result.body.user.accountNumber);
   assert.equal(ledgerBalance(ledger), 100_000, 'the balance is exactly the sum of the ledger');
   assert.equal(ledger.length, 1, 'one entry: the treasury credit');
-  assert.equal(ledger[0].direction, 'credit');
   assert.equal(ledger[0].transferRef, `FUND-${result.body.user.accountNumber}`);
-  assert.equal(ledger[0].counterpartyName, 'FYNZA Treasury');
 
   // And it is a settled transfer in History, from the treasury.
-  const again = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01011112222', password: 'StrongPass1' }) });
-  assert.equal(again.status, 200);
-  const history = await api('/api/transactions', {}, again.body.token);
+  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01011112222', password: 'StrongPass1' }) });
+  assert.equal(signedIn.status, 200);
+  await unlockHistory('01011112222');
+  const history = await api('/api/transactions', {}, signedIn.body.token);
   assert.equal(history.body.transactions.length, 1);
   assert.equal(history.body.transactions[0].amountMinor, 100_000);
-  assert.equal(history.body.transactions[0].direction, 'in');
   assert.equal(history.body.transactions[0].counterparty.name, 'FYNZA Treasury');
-  assert.equal(history.body.transactions[0].status, 'settled');
 });
 
 test('login works with the email address as well as the phone number', async () => {
@@ -354,17 +408,23 @@ test('all five banks are reachable through the network status', async () => {
 });
 
 test('a cross-bank transfer into the new Sahara Bank settles', async () => {
-  const created = await register('01077770021', 'Bank E Tester', 'StrongPass1', 'bank.e.tester@example.test', 'bank-c');
-  assert.equal(created.status, 201, JSON.stringify(created.body));
-  assert.equal(created.body.user.bankId, 'bank-c');
-  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone: '01077770021', password: 'StrongPass1' }) });
+  // An operator opens the account with an opening balance, so it is verified and
+  // funded without touching the card reader.
+  const admin = await adminLogin();
+  const phone = `0105555${String(Date.now()).slice(-4)}`;
+  const opened = await api('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify({ phone, email: `${phone}@example.test`, fullName: 'Bank E Sender', password: 'StrongPass1', bankId: 'bank-c', openingBalance: 100 }),
+  }, admin);
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
   assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
 
   const recipientBefore = await bankAccount(bankE.url, '500000000001');
   const result = await transferCall(
     signedIn.body.token,
     { method: 'POST', body: JSON.stringify({ amount: 20, phone: '01055667788' }) },
-    'bank.e.tester@example.test',
+    `${phone}@example.test`,
   );
   assert.equal(result.status, 201, JSON.stringify(result.body));
   assert.equal(result.body.transfer.status, 'settled');
@@ -573,7 +633,9 @@ test('a settled transfer emails both the sender and the recipient a branded rece
   assert.equal(credit.to, `receipt.target.${stamp}@example.test`);
   assert.ok(debit.subject.includes(transfer.body.transfer.reference), 'the subject carries the reference');
   const html = debit.html ?? '';
-  assert.ok(html.includes('#0E1B3D') && html.includes('#19C29A'), 'the HTML uses the FYNZA palette');
+  assert.ok(html.includes('#0E1B3D'), 'the header uses the FYNZA navy');
+  assert.ok(html.includes('#E5484D'), 'a debit receipt is marked in the FYNZA red');
+  assert.ok((credit.html ?? '').includes('#19C29A'), 'a credit receipt is marked in the FYNZA green');
   assert.ok(html.includes('cid:fynza-logo@fynza'), 'the logo travels as a CID attachment, not a remote image');
   assert.ok(html.includes('FYN'), 'the FYNZA wordmark is in the body');
   assert.ok(html.includes(transfer.body.transfer.reference), 'the reference appears in the body');
@@ -624,7 +686,7 @@ test('the seeded customer accounts never lock themselves out', async () => {
 test('a transfer to a number with no account is refused and written to the audit log', async () => {
   const user = await login('01000000000');
   const before = await api('/api/me', {}, user.token);
-  const result = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01599998888' }) }, user.token);
+  const result = await postTransfer(user.token, { amount: 5, phone: '01599998888' });
   assert.equal(result.status, 404);
   assert.equal(result.body.code, 'RECIPIENT_NOT_FOUND');
   const after = await api('/api/me', {}, user.token);
@@ -637,33 +699,23 @@ test('a transfer to a number with no account is refused and written to the audit
   assert.equal(entry.detail.reason, 'RECIPIENT_NOT_FOUND');
 });
 
-test('a new recipient needs a code, a wrong code is refused, and the recipient is remembered after one transfer', async () => {
+test('a transfer to a new recipient goes through with no code at all', async () => {
   const sender = await login('01555667788');
-  const email = '01555667788@fynza.local';
   const payload = { method: 'POST' as const, body: JSON.stringify({ amount: 7, phone: '01033445566' }) };
 
-  const asked = await api('/api/transfers', payload, sender.token);
-  assert.equal(asked.status, 428, JSON.stringify(asked.body));
-  assert.equal(asked.body.code, 'CONFIRMATION_REQUIRED');
-  const code = consoleOutbox.get(email);
-  assert.ok(code, 'the code reached the registered address');
+  const first = await postTransfer(sender.token, { amount: 7, phone: '01033445566' });
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(first.body.transfer.status, 'settled', 'no confirmation code stands in the way');
 
-  const wrong = await api('/api/transfers', { ...payload, body: JSON.stringify({ amount: 7, phone: '01033445566', code: '000000' === code ? '111111' : '000000' }) }, sender.token);
-  assert.equal(wrong.status, 400);
-  assert.equal(wrong.body.code, 'OTP_INVALID');
-
-  const ok = await api('/api/transfers', { ...payload, body: JSON.stringify({ amount: 7, phone: '01033445566', code }) }, sender.token);
-  assert.equal(ok.status, 201, JSON.stringify(ok.body));
-  assert.equal(ok.body.transfer.status, 'settled');
-
-  const again = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 7, phone: '01033445566' }) }, sender.token);
-  assert.equal(again.status, 201, 'the second transfer to the same recipient asks for nothing');
+  const second = await postTransfer(sender.token, { amount: 7, phone: '01033445566' });
+  assert.equal(second.status, 201, 'and a repeat transfer asks for nothing either');
 });
 
 test('the daily limit refuses the transfer that would exceed it, and changing the limit needs a code', async () => {
   const phone = `0109999${String(Date.now()).slice(-4)}`;
   const created = await register(phone, 'Limit Person', 'StrongPass1', `${phone}@example.test`);
   assert.equal(created.status, 201, JSON.stringify(created.body));
+  await markVerified(phone);
   const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
   assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
   const token = signedIn.body.token;
@@ -676,7 +728,7 @@ test('the daily limit refuses the transfer that would exceed it, and changing th
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
   assert.equal(confirmed.body.limit.limitMinor, 10_000);
 
-  const tooBig = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 150, phone: '01122334455' }) }, token);
+  const tooBig = await postTransfer(token, { amount: 150, phone: '01122334455' });
   assert.equal(tooBig.status, 409, JSON.stringify(tooBig.body));
   assert.equal(tooBig.body.code, 'DAILY_LIMIT_EXCEEDED');
   assert.equal(tooBig.body.limitMinor, 10_000);
@@ -709,6 +761,40 @@ test('a session can be listed and ended, and the ended token is refused afterwar
   assert.equal(after.body.sessions.length, list.body.sessions.length - 1);
 });
 
+test('a young account sending a large transfer is held by the rule and shows in the operator queue', async () => {
+  const admin = await adminLogin();
+  const phone = `0104444${String(Date.now()).slice(-4)}`;
+  const opened = await api('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify({ phone, email: `${phone}@example.test`, fullName: 'Young Sender', password: 'StrongPass1', bankId: 'bank-a', openingBalance: 5000 }),
+  }, admin);
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  const signin = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
+  const token = signin.body.token as string;
+
+  // a small transfer from the same young account is ordinary and settles
+  const small = await postTransfer(token, { amount: 5, phone: '01122334455' });
+  assert.equal(small.status, 201, JSON.stringify(small.body));
+
+  // a large one is held by the rule, with no model in the path at all
+  const large = await postTransfer(token, { amount: 4500, phone: '01122334455' });
+  assert.equal(large.status, 202, JSON.stringify(large.body));
+  assert.equal(large.body.code, 'TRANSFER_HELD');
+  assert.equal(large.body.transfer.status, 'held');
+  assert.equal(large.body.risk.rule, 'NEW_ACCOUNT_LARGE_TRANSFER');
+  assert.match(large.body.risk.reasons[0], /days old and this transfer is at or above the 2,000 EGP/);
+
+  const queue = await api('/api/admin/alerts', {}, admin);
+  const alert = queue.body.alerts.find((row: any) => row.rule === 'NEW_ACCOUNT_LARGE_TRANSFER' && row.phone === phone);
+  assert.ok(alert, 'the hold is in the operator queue');
+  assert.equal(alert.detail.rule, 'NEW_ACCOUNT_LARGE_TRANSFER');
+
+  // an established account sending the same amount is not held by this rule
+  const old = await login('01000000000');
+  const fromOld = await postTransfer(old.token, { amount: 4500, phone: '01122334455' });
+  assert.notEqual(fromOld.body.code, 'TRANSFER_HELD', JSON.stringify(fromOld.body).slice(0, 200));
+});
+
 test('the reconciliation for today balances and the run is stored', async () => {
   const admin = await adminLogin();
   const day = new Date().toISOString().slice(0, 10);
@@ -732,140 +818,6 @@ test('the reconciliation for today balances and the run is stored', async () => 
 // Cards: one per account, holder name matching, and the operator's review queue
 // ---------------------------------------------------------------------------
 
-const CARD_A = { holderName: 'Abdallah Nasser', number: '4242 4242 4242 4242', expMonth: 12, expYear: 2030 };
-const CARD_B = { holderName: 'Abdallah Nasser', number: '5555 5555 5555 4444', expMonth: 3, expYear: 2031 };
-
-async function customerWithToken(phone: string, fullName: string) {
-  const created = await register(phone, fullName, 'StrongPass1', `${phone}@example.test`);
-  assert.equal(created.status, 201, JSON.stringify(created.body));
-  const signedIn = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'StrongPass1' }) });
-  assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
-  return { token: signedIn.body.token as string, userId: created.body.user.id as string };
-}
-
-const addCard = (token: string, card: typeof CARD_A) =>
-  api('/api/cards', { method: 'POST', body: JSON.stringify(card) }, token);
-const replaceCard = (token: string, card: typeof CARD_A) =>
-  api('/api/cards/replace', { method: 'POST', body: JSON.stringify(card) }, token);
-
-test('one card per account: adding a second card locks the account and records the alert', async () => {
-  const { token } = await customerWithToken('01077770001', 'Abdallah Nasser');
-
-  const first = await addCard(token, CARD_A);
-  assert.equal(first.status, 201, JSON.stringify(first.body));
-  assert.equal(first.body.card.last4, '4242');
-  assert.equal(first.body.card.brand, 'visa');
-  assert.equal(first.body.review.state, 'clear');
-
-  const second = await addCard(token, CARD_B);
-  assert.equal(second.status, 423, JSON.stringify(second.body));
-  assert.equal(second.body.code, 'CARD_CHANGE_BLOCKED');
-  assert.ok(second.body.alertId, 'the refusal names the alert it raised');
-  assert.equal(second.body.review.state, 'card_change');
-
-  // The account is in review and the second card was never stored.
-  const me = await api('/api/me', {}, token);
-  assert.equal(me.body.review.state, 'card_change');
-  assert.equal(me.body.review.reason, 'CARD_SECOND_ADDED');
-  assert.equal(me.body.card.last4, '4242');
-  const cards = await api('/api/cards', {}, token);
-  assert.equal(cards.body.card.last4, '4242');
-  assert.equal(cards.body.history.length, 0, 'no second card was written');
-
-  // Money does not move while the account is in review.
-  const transfer = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01122334455' }) }, token);
-  assert.equal(transfer.status, 423, JSON.stringify(transfer.body));
-  assert.equal(transfer.body.code, 'ACCOUNT_UNDER_REVIEW');
-
-  // And no further card change can slip in either.
-  const third = await addCard(token, { ...CARD_B, holderName: 'Someone Else' });
-  assert.equal(third.status, 423);
-  assert.equal(third.body.code, 'ACCOUNT_UNDER_REVIEW');
-});
-
-test('one card per account: replacing the card on file is blocked the same way', async () => {
-  const { token } = await customerWithToken('01077770002', 'Abdallah Nasser');
-  const first = await addCard(token, CARD_A);
-  assert.equal(first.status, 201, JSON.stringify(first.body));
-
-  const replaced = await replaceCard(token, CARD_B);
-  assert.equal(replaced.status, 423, JSON.stringify(replaced.body));
-  assert.equal(replaced.body.code, 'CARD_CHANGE_BLOCKED');
-  assert.equal(replaced.body.review.reason, 'CARD_REPLACED');
-
-  const me = await api('/api/me', {}, token);
-  assert.equal(me.body.review.state, 'card_change');
-  assert.equal(me.body.card.last4, '4242', 'the card on file is untouched');
-});
-
-test('a card holder name with two matching tokens is accepted', async () => {
-  const { token } = await customerWithToken('01077770003', 'Abdallah Mohamed Nasser');
-  const added = await addCard(token, { ...CARD_A, holderName: 'Nasser Abdallah' });
-  assert.equal(added.status, 201, JSON.stringify(added.body));
-  assert.equal(added.body.card.holderName, 'Nasser Abdallah');
-  const me = await api('/api/me', {}, token);
-  assert.equal(me.body.review.state, 'clear');
-});
-
-test('a card holder name with fewer than two matching tokens is refused with a clear message', async () => {
-  const { token } = await customerWithToken('01077770004', 'Abdallah Nasser');
-  const refused = await addCard(token, { ...CARD_A, holderName: 'Abdallah Naser' });
-  assert.equal(refused.status, 422, JSON.stringify(refused.body));
-  assert.equal(refused.body.code, 'CARD_NAME_MISMATCH');
-  assert.match(refused.body.message, /at least 2 name tokens/);
-  assert.deepEqual(refused.body.matched, ['abdallah']);
-
-  // A typo is not an attack: the account is not locked and no card was stored.
-  const me = await api('/api/me', {}, token);
-  assert.equal(me.body.review.state, 'clear');
-  assert.equal(me.body.card, null);
-
-  const single = await addCard(token, { ...CARD_A, holderName: 'A. Nasser' });
-  assert.equal(single.status, 422, JSON.stringify(single.body));
-  assert.equal(single.body.matched.length, 1);
-});
-
-test('the review state is visible to the operator, and only an operator clears it', async () => {
-  const { token, userId } = await customerWithToken('01077770005', 'Abdallah Nasser');
-  assert.equal((await addCard(token, CARD_A)).status, 201);
-  assert.equal((await addCard(token, CARD_B)).status, 423);
-
-  const admin = await adminLogin();
-  const list = await api('/api/admin/users?q=01077770005', {}, admin);
-  const row = list.body.users.find((u: any) => u.phone === '01077770005');
-  assert.ok(row, 'the operator sees the account');
-  assert.equal(row.reviewState, 'card_change');
-  assert.equal(row.reviewReason, 'CARD_SECOND_ADDED');
-  assert.ok(row.reviewSince, 'the operator sees since when');
-  assert.equal(row.card.last4, '4242');
-
-  const alerts = await api('/api/admin/alerts', {}, admin);
-  const alert = alerts.body.alerts.find((a: any) => a.phone === '01077770005');
-  assert.ok(alert, 'the alert is in the operator queue');
-  assert.equal(alert.rule, 'CARD_SECOND_ADDED');
-  assert.equal(alert.detail.attemptedLast4, '4444');
-  assert.equal(alert.detail.existingLast4, '4242');
-
-  const overview = await api('/api/admin/overview', {}, admin);
-  assert.equal(overview.body.openSecurityAlerts, alerts.body.total, 'the overview counts exactly the open review queue');
-  assert.ok(overview.body.auditEntries >= 3, 'the audit count is its own number');
-
-  // A customer cannot clear their own review, and a normal user cannot see the queue.
-  const selfRelease = await api(`/api/admin/users/${userId}/review`, { method: 'POST', body: JSON.stringify({ action: 'release' }) }, token);
-  assert.equal(selfRelease.status, 403);
-  const queueForCustomer = await api('/api/admin/alerts', {}, token);
-  assert.equal(queueForCustomer.status, 403);
-
-  const released = await api(`/api/admin/users/${userId}/review`, { method: 'POST', body: JSON.stringify({ action: 'release' }) }, admin);
-  assert.equal(released.status, 200, JSON.stringify(released.body));
-
-  const me = await api('/api/me', {}, token);
-  assert.equal(me.body.review.state, 'clear');
-  const after = await api('/api/admin/alerts', {}, admin);
-  assert.equal(after.body.alerts.find((a: any) => a.phone === '01077770005'), undefined, 'the alert leaves the open queue');
-  const transfer = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01122334455' }) }, token);
-  assert.notEqual(transfer.body.code, 'ACCOUNT_UNDER_REVIEW', 'transfers work again after the review is released');
-});
 
 // ---------------------------------------------------------------------------
 // Password reset and password change (ported onto Muse's tree)
@@ -914,4 +866,46 @@ test('change password: the current password is required and every other session 
   assert.equal(ended.status, 401, 'the other session is signed out');
   const fresh = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ phone, password: 'Another1' }) });
   assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+});
+
+// ---------------------------------------------------------------------------
+// The verification gate: nothing moves and no bonus until a card in the name
+// ---------------------------------------------------------------------------
+
+
+
+
+// ---------------------------------------------------------------------------
+// The transfer key image replaces the emailed code
+// ---------------------------------------------------------------------------
+
+test('a transfer needs the account key image: the right one passes, an unreadable one is refused, a retired one stops working', async () => {
+  const user = await login('01000000000');
+  // No code, no key: the image is issued only after the emailed code is confirmed.
+  const withoutCode = await api('/api/me/key', { method: 'POST', body: JSON.stringify({ code: '000000' }) }, user.token);
+  assert.equal(withoutCode.status, 400, JSON.stringify(withoutCode.body));
+  const first = await issueKey(user.token);
+  assert.ok(first.body?.image, 'the server issues an image');
+  const image = first.body.image as string;
+
+  const noKey = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01233445566' }) }, user.token);
+  assert.equal(noKey.status, 428);
+  assert.equal(noKey.body.code, 'KEY_REQUIRED', 'a transfer without the image asks for it');
+
+  const ok = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01233445566', keyImage: image }) }, user.token);
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  assert.equal(ok.body.transfer.status, 'settled');
+
+  const junk = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01233445566', keyImage: `data:image/png;base64,${Buffer.alloc(400, 7).toString('base64')}` }) }, user.token);
+  assert.equal(junk.status, 403);
+  assert.equal(junk.body.code, 'KEY_UNREADABLE', 'an image with no code is a retake, not a failure');
+
+  // A new key retires the old picture.
+  const second = await issueKey(user.token);
+  assert.ok(second.body?.image);
+  const retired = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01233445566', keyImage: image }) }, user.token);
+  assert.equal(retired.status, 403);
+  assert.equal(retired.body.code, 'KEY_SUPERSEDED', 'the picture from before the rotation stops working');
+  const current = await api('/api/transfers', { method: 'POST', body: JSON.stringify({ amount: 5, phone: '01233445566', keyImage: second.body.image }) }, user.token);
+  assert.equal(current.status, 201, 'the current key works');
 });

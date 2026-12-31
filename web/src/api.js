@@ -18,10 +18,13 @@ export const REASONS = {
   ACCOUNT_FLAGGED: 'ACCOUNT_FLAGGED',
   DAILY_LIMIT_EXCEEDED: 'DAILY_LIMIT_EXCEEDED',
   ACCOUNT_LOCKED: 'ACCOUNT_LOCKED',
+  ACCOUNT_UNDER_REVIEW: 'ACCOUNT_UNDER_REVIEW',
   IDENTITY_REQUIRED: 'IDENTITY_REQUIRED',
   OTP_INVALID: 'OTP_INVALID',
+  RISK_HELD: 'RISK_HELD',
   OTP_EXPIRED: 'OTP_EXPIRED',
   SELF_TRANSFER: 'SELF_TRANSFER',
+  TRANSFER_KEY_REFUSED: 'TRANSFER_KEY_REFUSED',
 };
 
 export const REASON_TEXT = {
@@ -32,10 +35,12 @@ export const REASON_TEXT = {
   ACCOUNT_FLAGGED: 'This account is under security review. Transfers are blocked until the review is complete.',
   DAILY_LIMIT_EXCEEDED: 'This transfer is more than the allowance left for today.',
   ACCOUNT_LOCKED: 'This account is locked: the identity document on it matches another account. Contact support to resolve it.',
+  ACCOUNT_UNDER_REVIEW: 'This account is under security review, so transfers are paused until an operator clears it.',
   IDENTITY_REQUIRED: 'Confirm your identity before sending to a new recipient. One document and a photo of yourself, then this transfer goes through.',
   OTP_INVALID: 'That code is not correct. Check the email and enter it again.',
   OTP_EXPIRED: 'That code has expired. Ask for a new one.',
   SELF_TRANSFER: 'That is your own account. Choose a different recipient.',
+  TRANSFER_KEY_REFUSED: 'That transfer key image does not match this account, so the payment was not sent. Get a fresh key from Home and upload the new picture as it is.',
 };
 
 export const IDENTITY_ERROR_TEXT = {
@@ -51,6 +56,23 @@ export const IDENTITY_ERROR_TEXT = {
 export function identityErrorText(error) {
   return IDENTITY_ERROR_TEXT[error?.code] ?? 'The check did not finish. Try again in a moment.';
 }
+
+// The console speaks Arabic and the customer app speaks English, so a raw
+// server sentence may only reach a customer screen when it is already English.
+const ARABIC = /[\u0600-\u06FF]/;
+export function serverSaidEnglish(error) {
+  const said = error?.body?.message;
+  return typeof said === 'string' && said.trim() && !ARABIC.test(said) ? said : null;
+}
+
+// The server names an account it cannot resolve in Arabic; the customer app
+// shows this label instead, at the one boundary every list passes through.
+const COUNTERPARTY_FALLBACKS = { 'حساب خارجي': 'External account' };
+const counterpartyName = (name) => {
+  const text = String(name ?? '').trim();
+  if (!text) return 'External account';
+  return COUNTERPARTY_FALLBACKS[text] ?? text;
+};
 
 export function getMode() {
   if (import.meta.env.VITE_MOCK === 'true') return 'mock';
@@ -86,6 +108,37 @@ async function request(path, { method = 'GET', body, headers = {} } = {}) {
     throw error;
   }
   return data;
+}
+
+/** Pull a CSV the server builds, and hand it to the browser as a download. */
+export async function downloadCsv(path, fallbackName) {
+  const response = await fetch(path, { headers: token() ? { authorization: `Bearer ${token()}` } : {} });
+  if (!response.ok) {
+    let data = null;
+    try {
+      const text = await response.text();
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = null;
+    }
+    const error = new Error(data?.message ?? 'The file could not be downloaded.');
+    error.code = data?.code ?? `HTTP_${response.status}`;
+    error.status = response.status;
+    throw error;
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/);
+  const name = match ? match[1] : fallbackName;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return name;
 }
 
 /* ------------------------------------------------------------------ mock */
@@ -227,6 +280,7 @@ export const api = {
       balance: me.balance.balanceMinor / 100,
       status: me.flagged ? 'flagged' : 'active',
       reason: me.flagged ? REASON_TEXT[REASONS.FRAUD_SUSPECTED] : null,
+      reviewState: me.review?.state ?? 'clear',
     };
   },
 
@@ -239,10 +293,24 @@ export const api = {
         .filter((account) => account.accountNumber.includes(q) || account.name.includes(q))
         .map(({ accountNumber, name, bank }) => ({ accountNumber, name, bank }));
     }
+    // a 12-digit account number also looks like a phone number, so the phone
+    // lookup runs first and falls through to the directory search when it finds
+    // nothing; either way the recipient keeps its real account number
     const isPhone = /^0?\d{9,13}$/.test(q.replace(/\s/g, ''));
-    const result = isPhone ? await request(`/api/resolve?phone=${encodeURIComponent(q)}`) : await request(`/api/resolve?name=${encodeURIComponent(q)}`);
-    const list = result.recipient ? [result.recipient] : (result.matches ?? []);
-    return list.map((item) => ({ accountNumber: item.phone, name: item.fullName, bank: item.bankName }));
+    let list = [];
+    if (isPhone) {
+      try {
+        const byPhone = await request(`/api/resolve?phone=${encodeURIComponent(q)}`);
+        list = byPhone.recipient ? [byPhone.recipient] : (byPhone.matches ?? []);
+      } catch {
+        list = [];
+      }
+    }
+    if (!list.length) {
+      const byName = await request(`/api/resolve?name=${encodeURIComponent(q)}`);
+      list = byName.recipient ? [byName.recipient] : (byName.matches ?? []);
+    }
+    return list.map((item) => ({ accountNumber: item.accountNumber ?? item.phone, phone: item.phone ?? item.accountNumber, name: item.fullName, bank: item.bankName }));
   },
 
   async beneficiaries() {
@@ -252,6 +320,12 @@ export const api = {
     }
     const result = await request('/api/beneficiaries');
     return result.beneficiaries.map((item) => ({ id: item.id, accountNumber: item.phone ?? item.accountNumber, name: item.name, bank: item.bankName }));
+  },
+
+  async updateBeneficiary(id, { accountNumber }) {
+    const result = await request(`/api/beneficiaries/${id}`, { method: 'PATCH', body: { phone: accountNumber } });
+    const item = result.beneficiary;
+    return { id: item.id, accountNumber: item.phone ?? item.accountNumber, name: item.name, bank: item.bankName };
   },
 
   async addBeneficiary({ accountNumber }) {
@@ -303,10 +377,10 @@ export const api = {
     return result.transactions.map((tx) => ({
       transferId: tx.id,
       direction: tx.direction,
-      counterparty: tx.counterparty.name,
+      counterparty: counterpartyName(tx.counterparty.name),
       bank: tx.counterparty.bankName,
       amount: tx.amountMinor / 100,
-      status: tx.status === 'settled' ? 'completed' : tx.status === 'refused' ? 'rejected' : 'failed',
+      status: tx.status === 'settled' ? 'completed' : tx.status === 'refused' ? 'rejected' : tx.status === 'held' ? 'held' : 'failed',
       reason: tx.failureCode ?? null,
       message: tx.failureReason ?? null,
       createdAt: tx.createdAt,
@@ -334,7 +408,7 @@ export const api = {
     return request('/api/me/statement', { method: 'POST', body: { days } });
   },
 
-  async createTransfer({ toAccount, amount, idempotencyKey, code }) {
+  async createTransfer({ toAccount, amount, idempotencyKey, keyImage }) {
     const key = idempotencyKey ?? crypto.randomUUID();
     if (getMode() === 'mock') {
       await wait(MOCK_LATENCY);
@@ -343,8 +417,8 @@ export const api = {
       const fail = (reason) => ({
         transferId: `trf_${Date.now()}`,
         status: 'rejected',
-        reason,
-        message: REASON_TEXT[reason],
+        reason: reason ?? REASONS.BANK_UNAVAILABLE,
+        message: REASON_TEXT[reason] ?? REASON_TEXT.BANK_UNAVAILABLE,
         balance: world.me.balance,
         createdAt,
         toName: recipient?.name,
@@ -396,9 +470,23 @@ export const api = {
       const result = await request('/api/transfers', {
         method: 'POST',
         headers: { 'idempotency-key': key },
-        body: { amount, phone: toAccount, ...(code ? { code } : {}) },
+        body: { amount, phone: toAccount, ...(keyImage ? { keyImage } : {}) },
       });
       const tx = result.transfer;
+      if (tx.status === 'held' || result.code === 'TRANSFER_HELD') {
+        return {
+          transferId: tx.id,
+          status: 'held',
+          reason: 'RISK_HELD',
+          message: result.message,
+          risk: result.risk ?? null,
+          reference: tx.reference,
+          createdAt: tx.createdAt,
+          toName: tx.counterparty.name,
+          toBank: tx.counterparty.bankName,
+          amount: tx.amountMinor / 100,
+        };
+      }
       return {
         transferId: tx.id,
         status: 'completed',
@@ -412,15 +500,6 @@ export const api = {
         amount: tx.amountMinor / 100,
       };
     } catch (error) {
-      if (error.code === 'CONFIRMATION_REQUIRED') {
-        return {
-          status: 'confirm',
-          sentTo: error.body?.sentTo,
-          expiresInSeconds: error.body?.expiresInSeconds,
-          reason: error.body?.reason,
-          amount,
-        };
-      }
       if (error.code === 'DAILY_LIMIT_EXCEEDED') {
         return {
           status: 'rejected',
@@ -435,20 +514,48 @@ export const api = {
         };
       }
       const code = error.code;
-      const reason =
-        code === 'INSUFFICIENT_FUNDS' || code === 'RECIPIENT_NOT_FOUND' || code === 'FRAUD_BLOCKED' || code === 'ACCOUNT_FLAGGED'
-          ? code === 'FRAUD_BLOCKED'
-            ? REASONS.FRAUD_SUSPECTED
-            : code === 'ACCOUNT_FLAGGED'
-              ? REASONS.ACCOUNT_FLAGGED
-              : code
-          : REASONS.BANK_UNAVAILABLE;
+      // A refusal the screen knows by name keeps its own words. Anything else is
+      // only called a bank outage when the server did not say what went wrong -
+      // an account in review is not a bank that is down.
+      const named = {
+        INSUFFICIENT_FUNDS: REASONS.INSUFFICIENT_FUNDS,
+        RECIPIENT_NOT_FOUND: REASONS.RECIPIENT_NOT_FOUND,
+        FRAUD_BLOCKED: REASONS.FRAUD_SUSPECTED,
+        ACCOUNT_FLAGGED: REASONS.ACCOUNT_FLAGGED,
+        ACCOUNT_UNDER_REVIEW: REASONS.ACCOUNT_UNDER_REVIEW,
+        ACCOUNT_LOCKED: REASONS.ACCOUNT_LOCKED,
+        IDENTITY_REQUIRED: REASONS.IDENTITY_REQUIRED,
+        SELF_TRANSFER: REASONS.SELF_TRANSFER,
+        OTP_INVALID: REASONS.OTP_INVALID,
+        OTP_EXPIRED: REASONS.OTP_EXPIRED,
+        KEY_MISMATCH: REASONS.TRANSFER_KEY_REFUSED,
+        KEY_SUPERSEDED: REASONS.TRANSFER_KEY_REFUSED,
+        KEY_WRONG_ACCOUNT: REASONS.TRANSFER_KEY_REFUSED,
+        NOT_A_TRANSFER_KEY: REASONS.TRANSFER_KEY_REFUSED,
+        KEY_UNREADABLE: REASONS.TRANSFER_KEY_REFUSED,
+        KEY_REQUIRED: REASONS.TRANSFER_KEY_REFUSED,
+      };
+      const reason = named[code] ?? null;
+      const isOutage = !error.status || error.status >= 500;
+      const fallback = isOutage
+        ? REASON_TEXT.BANK_UNAVAILABLE
+        : serverSaidEnglish(error) ?? 'The payment was not sent. Check the details and try again.';
+      const limitText =
+        code === 'DAILY_LIMIT_EXCEEDED'
+          ? `This transfer is more than the allowance left for today. ${((error.body?.remainingMinor ?? 0) / 100).toLocaleString('en-US')} EGP is left on today's limit.`
+          : null;
       const me = await api.meAccount().catch(() => null);
       return {
         transferId: error.body?.transfer?.id ?? null,
         status: 'rejected',
-        reason,
-        message: REASON_TEXT[reason] ?? REASON_TEXT.BANK_UNAVAILABLE,
+        reason: reason ?? (isOutage ? REASONS.BANK_UNAVAILABLE : 'REFUSED'),
+        message:
+          limitText ??
+          (reason === REASONS.TRANSFER_KEY_REFUSED
+            ? REASON_TEXT.TRANSFER_KEY_REFUSED
+            : reason
+              ? REASON_TEXT[reason]
+              : fallback),
         balance: me?.balance ?? null,
         createdAt: new Date().toISOString(),
         amount,
@@ -557,7 +664,48 @@ function query(params) {
   return text ? `?${text}` : '';
 }
 
+
 export const adminApi = {
+  live: (hours = 6) => {
+    if (getMode() === 'mock') {
+      const now = Date.now();
+      const banks = ['bank-a', 'bank-b', 'bank-c', 'bank-d', 'bank-e'];
+      const accounts = [];
+      banks.forEach((bankId, b) => {
+        for (let i = 0; i < 5; i += 1) {
+          accounts.push({ accountNumber: `01${b}${i}0000000`, bankId, name: `Account ${b}${i}` });
+        }
+      });
+      const seed = [
+        ['bank-a', 'bank-b', 125000, 'settled', 40],
+        ['bank-b', 'bank-c', 480000, 'held', 22],
+        ['bank-c', 'bank-a', 76000, 'settled', 18],
+        ['bank-d', 'bank-e', 910000, 'settled', 14],
+        ['bank-e', 'bank-a', 24000, 'settled', 11],
+        ['bank-b', 'bank-d', 320000, 'held', 8],
+        ['bank-a', 'bank-c', 58000, 'settled', 6],
+        ['bank-c', 'bank-e', 150000, 'settled', 4],
+        ['bank-d', 'bank-b', 67000, 'settled', 3],
+        ['bank-e', 'bank-c', 43000, 'settled', 2],
+      ];
+      const transfers = seed.map(([fromBank, toBank, amountMinor, status, secs], i) => ({
+        id: `live_${i}`,
+        fromBank,
+        toBank,
+        fromAccount: accounts.find((a) => a.bankId === fromBank).accountNumber,
+        toAccount: accounts.find((a) => a.bankId === toBank).accountNumber,
+        amountMinor,
+        status,
+        rule: status === 'held' ? 'NEW_BENEFICIARY_HIGH_VALUE' : null,
+        at: new Date(now - secs * 1000).toISOString(),
+      }));
+      const holds = transfers
+        .filter((t) => t.status === 'held')
+        .map((t, i) => ({ id: `hold_${i}`, rule: t.rule, amountMinor: t.amountMinor, accountNumber: t.fromAccount, at: t.at }));
+      return Promise.resolve({ hours, transfers, accounts, holds, alerts: holds });
+    }
+    return request(`/api/admin/live?hours=${hours}`);
+  },
   overview: () => request('/api/admin/overview'),
   alerts: () => request('/api/admin/alerts'),
   acknowledgeAlert: (id) => request(`/api/admin/alerts/${id}/ack`, { method: 'POST' }),
@@ -566,10 +714,86 @@ export const adminApi = {
   createUser: (payload) => request('/api/admin/users', { method: 'POST', body: payload }),
   setStatus: (id, status) => request(`/api/admin/users/${id}`, { method: 'PATCH', body: { status } }),
   deleteUser: (id) => request(`/api/admin/users/${id}`, { method: 'DELETE' }),
+  unlockUser: (id) => request(`/api/admin/users/${id}/unlock`, { method: 'POST' }),
   transfers: ({ page = 1, pageSize = 20, status = '', q = '' } = {}) =>
     request(`/api/admin/transfers${query({ page, pageSize, status, q })}`),
+  savingsPots: () => request('/api/admin/savings/pots'),
+  maturePot: (id) => request(`/api/admin/savings/${id}/mature`, { method: 'POST' }),
+  ageAccount: (id, days = 8) => request(`/api/admin/users/${id}/age`, { method: 'POST', body: { days } }),
   logs: ({ page = 1, pageSize = 20, action = '', q = '' } = {}) =>
     request(`/api/admin/logs${query({ page, pageSize, action, q })}`),
+  queue: (hours = 24) => {
+    if (getMode() === 'mock') {
+      const now = Date.now();
+      const at = (mins) => new Date(now - mins * 60e3).toISOString();
+      return Promise.resolve({
+        hours,
+        total: 3,
+        counts: { new: 2, reviewing: 1, released: 4, confirmed: 1 },
+        alerts: [
+          { id: 'alr_mock_1', lane: 'held', rule: 'NEW_BENEFICIARY_HIGH_VALUE', amountMinor: 480000, name: 'Nour Hassan', accountNumber: '01555667788', reviewState: 'new', createdAt: at(9), reasons: ['New beneficiary, no transfer history with this account', 'Amount is above the daily limit for a first payment'] },
+          { id: 'alr_mock_2', lane: 'held', rule: 'VELOCITY_FIVE_IN_TEN', amountMinor: 125000, name: 'Omar Sherif', accountNumber: '01255667788', reviewState: 'new', createdAt: at(34), reasons: ['Five transfers out within ten minutes', 'Each one just under the reporting threshold'] },
+          { id: 'alr_mock_3', lane: 'review', rule: 'DEVICE_NEW_AND_LARGE', amountMinor: 90000, name: 'Mariam Adel', accountNumber: '01144556677', reviewState: 'reviewing', createdAt: at(52), reasons: ['New device signing in from a new city', 'Amount above the usual pattern for this account'] },
+        ],
+      });
+    }
+    return request(`/api/admin/queue?hours=${hours}`);
+  },
+  rules: () => request('/api/admin/rules'),
+  setRuleSeverity: (rule, severity) => request(`/api/admin/rules/${rule}`, { method: 'POST', body: { severity } }),
+  alertDetail: (id) => {
+    if (getMode() === 'mock') {
+      const now = Date.now();
+      const at = (mins) => new Date(now - mins * 60e3).toISOString();
+      return Promise.resolve({
+        id,
+        transfers: [
+          { id: 'row_1', fromName: 'Nour Hassan', toName: 'Abdallah Nasser', amountMinor: 480000, status: 'held', at: at(9) },
+          { id: 'row_2', fromName: 'Nour Hassan', toName: 'Mariam Adel', amountMinor: 320000, status: 'settled', at: at(1400) },
+          { id: 'row_3', fromName: 'Nour Hassan', toName: 'Omar Sherif', amountMinor: 75000, status: 'settled', at: at(4300) },
+        ],
+      });
+    }
+    return request(`/api/admin/alerts/${id}/detail`);
+  },
+  reviewAlert: (id) => request(`/api/admin/alerts/${id}/review`, { method: 'POST' }),
+  releaseAlert: (id) => request(`/api/admin/alerts/${id}/release`, { method: 'POST' }),
+  closeAlert: (id) => request(`/api/admin/alerts/${id}/close`, { method: 'POST' }),
+  confirmAlert: (id) => request(`/api/admin/alerts/${id}/confirm`, { method: 'POST' }),
+  simulateTypes: () => request('/api/admin/simulate'),
+  simulate: (type) => request('/api/admin/simulate', { method: 'POST', body: { type } }),
+  incidents: (hours = 24) => {
+    if (getMode() === 'mock') {
+      const now = Date.now();
+      const at = (mins) => new Date(now - mins * 60e3).toISOString();
+      return Promise.resolve({
+        hours,
+        incidents: [
+          { id: 'inc_1', title: 'One account, three banks, eleven minutes', state: 'held', simulated: false,
+            amountMinor: 1480000, firstAt: at(64), lastAt: at(53),
+            rules: ['NEW_BENEFICIARY_HIGH_VALUE', 'VELOCITY_FIVE_IN_TEN'],
+            accounts: ['01555667788', '01099887766'],
+            alerts: [{ id: 'a1', rule: 'NEW_BENEFICIARY_HIGH_VALUE', amountMinor: 480000, at: at(60) },
+                     { id: 'a2', rule: 'VELOCITY_FIVE_IN_TEN', amountMinor: 1000000, at: at(53) }],
+            events: [] },
+          { id: 'inc_2', title: 'New device, new city, same hour', state: 'review', simulated: false,
+            amountMinor: 320000, firstAt: at(180), lastAt: at(176),
+            rules: ['DEVICE_NEW_AND_LARGE'], accounts: ['01255667788'],
+            alerts: [{ id: 'a3', rule: 'DEVICE_NEW_AND_LARGE', amountMinor: 320000, at: at(176) }], events: [] },
+          { id: 'inc_3', title: 'Round amounts to one beneficiary', state: 'held', simulated: false,
+            amountMinor: 750000, firstAt: at(320), lastAt: at(310),
+            rules: ['STRUCTURING_PATTERN'], accounts: ['01144556677'],
+            alerts: [{ id: 'a4', rule: 'STRUCTURING_PATTERN', amountMinor: 750000, at: at(310) }], events: [] },
+        ],
+      });
+    }
+    return request(`/api/admin/incidents?hours=${hours}`);
+  },
+  logAsk: (entry) => request('/api/admin/ask-log', { method: 'POST', body: entry }),
+  askLog: (limit = 100) => {
+    return request(`/api/admin/ask-log?limit=${limit}`);
+  },
+  clearSimulation: () => request('/api/admin/simulate/clear', { method: 'POST' }),
 };
 
 /* ------------------------------------------------------- one-time codes */
@@ -580,13 +804,6 @@ export const otpApi = {
 };
 
 
-/* ---------------------------------------------------------------- cards */
-export const cardApi = {
-  get: () => request('/api/cards'),
-  add: (card) => request('/api/cards', { method: 'POST', body: card }),
-  replace: (card) => request('/api/cards/replace', { method: 'POST', body: card }),
-};
-
 /* ------------------------------------------- account email verification */
 export const emailApi = {
   request: (phone) => request('/api/auth/email/request', { method: 'POST', body: { phone } }),
@@ -595,8 +812,22 @@ export const emailApi = {
 
 
 /* ------------------------------------------------------- identity document */
-api.verifyIdentity = (dataUrl) => {
-  const [meta, b64] = String(dataUrl).split(',');
-  const contentType = /png/i.test(meta) ? 'image/png' : 'image/jpeg';
-  return request('/api/identity/verify', { method: 'POST', body: { imageBase64: b64, contentType } });
-};
+api.transferKey = () => request('/api/me/key');
+api.requestKeyCode = () => request('/api/me/key/request', { method: 'POST' });
+api.pinState = () => request('/api/me/pin');
+api.setPin = (pin) => request('/api/me/pin', { method: 'POST', body: { pin } });
+api.verifyPin = (pin) => request('/api/me/pin/verify', { method: 'POST', body: { pin } });
+api.requestPinCode = () => request('/api/me/pin/otp/request', { method: 'POST' });
+api.resetPin = (code, pin) => request('/api/me/pin/reset', { method: 'POST', body: { code, pin } });
+api.savings = () => request('/api/me/savings');
+api.revealSavings = (pin) => request('/api/me/savings/reveal', { method: 'POST', body: { pin } });
+api.depositSavings = (amount, lockMonths) => request('/api/me/savings', { method: 'POST', body: { amount, lockMonths } });
+api.releaseSavings = (id) => request(`/api/me/savings/${id}/release`, { method: 'POST' });
+api.issueTransferKey = (code) => request('/api/me/key', { method: 'POST', body: { code } });
+
+/* ------------------------------------------------------------- card screen */
+api.cards = () => request('/api/cards');
+api.addCard = ({ holderName, number, expMonth, expYear }) =>
+  request('/api/cards', { method: 'POST', body: { holderName, number, expMonth, expYear } });
+api.freezeCard = (id) => request(`/api/cards/${id}/freeze`, { method: 'POST' });
+api.unfreezeCard = (id) => request(`/api/cards/${id}/unfreeze`, { method: 'POST' });

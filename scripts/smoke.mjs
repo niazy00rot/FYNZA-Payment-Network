@@ -1,0 +1,18 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const p=await browser.newPage(); const errs=[];
+p.on('pageerror',e=>errs.push('pageerror: '+e.message));
+p.on('console',m=>{ if(m.type()==='error') errs.push('console: '+m.text().slice(0,120)); });
+await p.setViewport({width:430,height:900,deviceScaleFactor:2});
+await p.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+await p.goto(`${B}/login`,{waitUntil:'networkidle2'}); await new Promise(r=>setTimeout(r,800));
+await p.type('#username','01000000001'); await p.type('#password','Admin#2026');
+await Promise.all([p.keyboard.press('Enter'), p.waitForNavigation({waitUntil:'networkidle2',timeout:20000}).catch(()=>{})]);
+await new Promise(r=>setTimeout(r,1500));
+const url=p.url(); const text=await p.evaluate(()=>document.body.innerText.slice(0,200));
+await p.screenshot({path:'/downloads/smoke-home.png'});
+await p.goto(`${B}/transfer`,{waitUntil:'networkidle2'}); await new Promise(r=>setTimeout(r,900));
+const t2=await p.evaluate(()=>document.body.innerText.slice(0,160));
+console.log(JSON.stringify({url,home:text.replace(/\n/g,' | ').slice(0,140),transfer:t2.replace(/\n/g,' | ').slice(0,120),errors:errs.slice(0,6)},null,1));
+await browser.close();

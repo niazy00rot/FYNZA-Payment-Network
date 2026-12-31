@@ -1,3 +1,4 @@
+import { Icon } from './Icon';
 import { useEffect, useRef, useState } from 'react';
 
 /**
@@ -41,10 +42,10 @@ export default function Select({ id, value, onChange, options, label }) {
               <button
                 type="button"
                 onClick={() => { onChange({ target: { value: option.value } }); setOpen(false); }}
-                className={`flex w-full items-center justify-between px-3 py-2.5 text-start text-[15px] ${option.value === value ? 'font-semibold' : ''}`}
+                className={`flex w-full items-center justify-between px-3 py-2.5 text-start text-[14px] ${option.value === value ? 'font-semibold' : ''}`}
               >
                 {option.label}
-                {option.value === value ? <span className="text-success">✓</span> : null}
+                {option.value === value ? <span className="text-success"><Icon name="check" size={14} /></span> : null}
               </button>
             </li>
           ))}

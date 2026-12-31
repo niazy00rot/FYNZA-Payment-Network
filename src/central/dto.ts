@@ -13,6 +13,8 @@ export interface UserDto {
   status: string;
   email: string | null;
   emailVerified: boolean;
+  verificationState: 'verified' | 'unverified';
+  verifiedAt: string | null;
 }
 
 export function userDto(user: UserRow): UserDto {
@@ -28,6 +30,8 @@ export function userDto(user: UserRow): UserDto {
     status: user.status ?? 'active',
     email: user.email ?? null,
     emailVerified: Boolean(user.email_verified),
+    verificationState: (user.verification_state ?? 'verified') as 'verified' | 'unverified',
+    verifiedAt: user.verified_at ? new Date(user.verified_at).toISOString() : null,
   };
 }
 

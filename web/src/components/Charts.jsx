@@ -1,7 +1,7 @@
 import { useId } from 'react';
 
 /** A smooth line with a soft area under it. No axes, no library. */
-export function Sparkline({ values = [], height = 64, tone = '#19C29A', width = 320, strokeWidth = 2.2, fill = true }) {
+export function Sparkline({ values = [], height = 64, tone = 'var(--color-brand)', width = 320, strokeWidth = 2.2, fill = true }) {
   const id = useId().replace(/[:]/g, '');
   if (values.length < 2) return <div style={{ height }} />;
   const min = Math.min(...values);
@@ -54,17 +54,15 @@ export function VolumeBars({ buckets = [], height = 122 }) {
           <div key={bucket.short} className="flex flex-1 flex-col items-center justify-end gap-1.5">
             <div className="flex h-full w-full items-end justify-center gap-[3px]" style={{ height }}>
               <div
-                className="w-1/2 max-w-[13px] rounded-t-[4px] bg-gradient-to-t from-brand/70 to-brand transition-[height] duration-500"
-                style={{ height: Math.max(outH, bucket.out > 0 ? 4 : 2), opacity: bucket.out > 0 ? 1 : 0.18 }}
+                className="w-1/2 max-w-[13px] rounded-t-[4px] transition-[height] duration-500" style={{ height: Math.max(outH, bucket.out > 0 ? 4 : 2), opacity: bucket.out > 0 ? 1 : 0.18, background: "linear-gradient(to top, rgba(255,107,26,0.55), var(--color-brand))" }}
                 title={`Sent ${bucket.out.toFixed(2)} EGP`}
               />
               <div
-                className="w-1/2 max-w-[13px] rounded-t-[4px] bg-gradient-to-t from-success/60 to-success transition-[height] duration-500"
-                style={{ height: Math.max(inH, bucket.in > 0 ? 4 : 2), opacity: bucket.in > 0 ? 1 : 0.18 }}
+                className="w-1/2 max-w-[13px] rounded-t-[4px] transition-[height] duration-500" style={{ height: Math.max(inH, bucket.in > 0 ? 4 : 2), opacity: bucket.in > 0 ? 1 : 0.18, background: "linear-gradient(to top, rgba(255,198,26,0.55), var(--color-brand))" }}
                 title={`Received ${bucket.in.toFixed(2)} EGP`}
               />
             </div>
-            <span className="text-[10.5px] text-muted">{bucket.label}</span>
+            <span className="text-[11px] text-muted">{bucket.label}</span>
           </div>
         );
       })}
@@ -77,8 +75,8 @@ export function Stat({ label, value, hint, tone = 'text-ink' }) {
   return (
     <div className="card p-4">
       <div className="eyebrow">{label}</div>
-      <div className={`metric mt-1.5 min-h-[22px] text-[20px] font-bold ${tone}`}>{value}</div>
-      {hint ? <div className="mt-1 text-[11.5px] text-muted">{hint}</div> : null}
+      <div className={`metric mt-1.5 min-h-[22px] text-[19px] font-bold ${tone}`}>{value}</div>
+      {hint ? <div className="mt-1 text-[13px] text-muted">{hint}</div> : null}
     </div>
   );
 }

@@ -51,13 +51,9 @@ advisory fraud signal.
 8. Both parties receive a branded receipt by email; the audit log records the event.
 
 ## 4. The fraud rule (unchanged, and why the window is 300 seconds)
-One rule: an account that sends to more than one distinct recipient inside a 300 second
-window is refused and flagged. 300 seconds is the smallest window that still catches
-"one recipient, then another" while a genuine person rarely pays two different people in
-under five minutes. It sits behind a `FraudEngine` interface: one function in, one decision
-out, no writes and no network calls inside it, so a scored model can replace it without
-touching the transfer path. The AI verdict (section 6) is advisory input to this rule, not
-a replacement for it.
+Seventeen rules: each one a plain query over the ledger with a severity, a sentence saying what it
+saw, and a decision (hold the money and open a case, or alert only). The operator confirms or
+releases from the console, and every decision is audited. `src/central/rules.ts`.
 
 ## 5. Architecture (draw from this, not from imagination)
 - One EC2 instance, one security group `fynza-sg` (HTTP in, all egress, no SSH), one

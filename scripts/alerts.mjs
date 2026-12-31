@@ -1,0 +1,20 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const page=await browser.newPage();
+await page.setCacheEnabled(false);
+await page.setViewport({width:430,height:1000,deviceScaleFactor:2});
+await page.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(700);
+await page.type('#username','01010943355'); await page.type('#password','FzaFaZTvFBNJS?jUAlOH-a1bB_9');
+await Promise.all([page.keyboard.press('Enter'), page.waitForNavigation({waitUntil:'networkidle2',timeout:20000}).catch(()=>{})]);
+await wait(1500);
+await page.goto(`${B}/admin/users`,{waitUntil:'networkidle2'}); await wait(1800);
+await page.screenshot({path:'/downloads/suite-admin-users.png'});
+// click the Open alerts stat
+const clicked = await page.evaluate(()=>{ const b=[...document.querySelectorAll('button')].find(n=>/Open alerts/i.test(n.textContent)); if(b){b.scrollIntoView({block:'center'}); b.click(); return true;} return false; });
+await wait(900);
+await page.screenshot({path:'/downloads/suite-admin-alerts.png'});
+console.log('clicked', clicked, '::', await page.evaluate(()=>document.body.innerText.replace(/\n/g,' | ').slice(0,300)));
+await browser.close();

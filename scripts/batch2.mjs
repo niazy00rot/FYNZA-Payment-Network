@@ -1,0 +1,25 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const page=await browser.newPage();
+await page.setCacheEnabled(false);
+await page.setViewport({width:430,height:1000,deviceScaleFactor:2});
+await page.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+const login = async (u,p) => {
+  await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(700);
+  await page.type('#username',u); await page.type('#password',p);
+  await Promise.all([page.keyboard.press('Enter'), page.waitForNavigation({waitUntil:'networkidle2',timeout:20000}).catch(()=>{})]);
+  await wait(1600);
+};
+await login('01000000001','Admin#2026');
+await page.goto(`${B}/receive`,{waitUntil:'networkidle2'}); await wait(1800);
+await page.screenshot({path:'/downloads/suite-receive.png'});
+const r = await page.evaluate(()=>{ const el=[...document.querySelectorAll('div')].find(n=>/^https?:/.test((n.textContent||'').trim())); const b=document.body.getBoundingClientRect(); return el?{w:Math.round(el.getBoundingClientRect().width),right:Math.round(el.getBoundingClientRect().right),sw:document.documentElement.scrollWidth,cw:document.documentElement.clientWidth}:null; });
+console.log('receive', JSON.stringify(r));
+await page.evaluate(()=>localStorage.removeItem('transec.token'));
+await login('01010943355','FzaFaZTvFBNJS?jUAlOH-a1bB_9');
+await page.goto(`${B}/admin/users`,{waitUntil:'networkidle2'}); await wait(2000);
+await page.screenshot({path:'/downloads/suite-admin-users.png'});
+console.log('admin ::', await page.evaluate(()=>document.body.innerText.replace(/\n/g,' | ').slice(0,260)));
+await browser.close();

@@ -22,6 +22,9 @@ export interface UserRow {
   review_state?: string | null;
   review_reason?: string | null;
   review_since?: Date | null;
+  verification_state?: string | null;
+  verified_at?: Date | null;
+  verification_name?: string | null;
 }
 
 export interface BeneficiaryRow {
@@ -49,7 +52,7 @@ export interface TransferRow {
   amount_minor: string;
   currency: string;
   note: string | null;
-  status: 'pending' | 'settled' | 'refused' | 'failed';
+  status: 'pending' | 'settled' | 'refused' | 'failed' | 'held';
   failure_code: string | null;
   failure_reason: string | null;
   ipn_settlement_id: string | null;
@@ -124,7 +127,9 @@ export async function createSession(pool: Pool, token: string, userId: string, e
 export async function getSessionUser(pool: Pool, token: string): Promise<UserRow | null> {
   const res = await pool.query<UserRow>(
     `select u.* from sessions s join users u on u.id = s.user_id
-     where s.token = $1 and s.expires_at > now()`,
+     where s.token = $1 and s.expires_at > now()
+       and u.deleted_at is null
+       and u.status = 'active'`,
     [token],
   );
   return res.rowCount ? res.rows[0] : null;
@@ -155,6 +160,21 @@ export async function upsertBeneficiary(pool: Pool, input: { id: string; userId:
   return res.rows[0];
 }
 
+export async function updateBeneficiary(
+  pool: Pool,
+  userId: string,
+  id: string,
+  values: { name: string; phone: string | null; bankId: string; accountNumber: string },
+): Promise<BeneficiaryRow | null> {
+  const res = await pool.query<BeneficiaryRow>(
+    `update beneficiaries set name = $3, phone = $4, bank_id = $5, account_number = $6
+      where id = $1 and user_id = $2
+      returning *`,
+    [id, userId, values.name, values.phone, values.bankId, values.accountNumber],
+  );
+  return res.rowCount ? res.rows[0] : null;
+}
+
 export async function deleteBeneficiary(pool: Pool, userId: string, id: string): Promise<boolean> {
   const res = await pool.query('delete from beneficiaries where user_id = $1 and id = $2', [userId, id]);
   return (res.rowCount ?? 0) > 0;
@@ -162,8 +182,11 @@ export async function deleteBeneficiary(pool: Pool, userId: string, id: string):
 
 export async function recentRecipients(pool: Pool, accountNumber: string, since: Date): Promise<RecentRecipient[]> {
   const res = await pool.query(
+    // Demo history (SEED-) and treasury grants (FUND-) are not the customer's own
+    // behaviour, so they must not start a fraud clock on a freshly loaded account.
     `select to_account, to_name, id, created_at from transfers
      where from_account = $1 and created_at >= $2 and status in ('settled','pending')
+       and reference not like 'SEED-%' and reference not like 'FUND-%'
      order by created_at desc`,
     [accountNumber, since],
   );
@@ -185,7 +208,7 @@ export interface InsertTransferInput {
   amountMinor: number;
   currency: string;
   note: string | null;
-  status: 'pending' | 'settled' | 'refused' | 'failed';
+  status: 'pending' | 'settled' | 'refused' | 'failed' | 'held';
   settledAt?: Date | null;
 }
 
@@ -712,4 +735,30 @@ export async function ackAdminAlert(pool: Pool, id: string): Promise<boolean> {
 export async function hasVerifiedIdentity(pool: Pool, userId: string): Promise<boolean> {
   const res = await pool.query(`select 1 from identity_documents where user_id = $1 and document_like = true limit 1`, [userId]);
   return Boolean(res.rowCount);
+}
+
+/* ------------------------------------------------------ account verification */
+
+export async function setVerificationState(pool: Pool, userId: string, state: string): Promise<void> {
+  await pool.query(`update users set verification_state = $2 where id = $1`, [userId, state]);
+}
+
+export async function markAccountVerified(
+  pool: Pool,
+  input: { userId: string; name: string; engine: string },
+): Promise<void> {
+  await pool.query(
+    `update users set verification_state = 'verified', verified_at = now(), verification_name = $2, verification_engine = $3 where id = $1`,
+    [input.userId, input.name, input.engine],
+  );
+}
+
+export async function findUserByAccountNumber(pool: Pool, accountNumber: string): Promise<UserRow | null> {
+  const { rows } = await pool.query<UserRow>(`select * from users where account_number = $1 and deleted_at is null limit 1`, [accountNumber]);
+  return rows[0] ?? null;
+}
+
+export async function isAccountVerified(pool: Pool, userId: string): Promise<boolean> {
+  const { rows } = await pool.query<{ state: string }>(`select coalesce(verification_state,'verified') as state from users where id = $1`, [userId]);
+  return (rows[0]?.state ?? 'verified') === 'verified';
 }

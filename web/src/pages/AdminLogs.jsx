@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { adminApi } from '../api';
+import { adminApi, downloadCsv } from '../api';
 
 const ACTIONS = [
   '',
@@ -12,6 +12,7 @@ const ACTIONS = [
   'ADMIN_USER_CREATED',
   'ADMIN_USER_DELETED',
   'ADMIN_USER_STATUS',
+  'ADMIN_USER_UNLOCKED',
   'ADMIN_ACCESS_DENIED',
   'OTP_REQUESTED',
   'OTP_VERIFIED',
@@ -53,7 +54,7 @@ export default function AdminLogs() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-[24px] font-bold tracking-tight">Audit log</h1>
+        <h1 className="chic-page-title">Audit log</h1>
         <p className="text-[13px] text-muted">Every sign-in, transfer, rejection, alert and admin action, stored in the database.</p>
       </header>
 
@@ -64,13 +65,24 @@ export default function AdminLogs() {
           ))}
         </select>
         <input className="input max-w-[260px]" placeholder="Search phone, subject or action" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} />
-        <span className="ms-auto self-center text-[12px] text-muted">{total} entries</span>
+        <button
+          className="btn"
+          onClick={() =>
+            downloadCsv(
+              `/api/admin/logs.csv?action=${encodeURIComponent(action)}&q=${encodeURIComponent(search)}`,
+              'audit-log.csv',
+            ).catch((err) => setError(err.message))
+          }
+        >
+          Export CSV
+        </button>
+        <span className="ms-auto self-center text-[13px] text-muted">{total} entries</span>
       </div>
 
-      {error && <p className="rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger">{error}</p>}
+      {error && <p className="rounded-xl bg-danger-soft px-3 py-2 text-[13px] text-danger">{error}</p>}
 
-      <div className="overflow-x-auto rounded-2xl border border-line bg-white dark:border-white/10 dark:bg-[#0b1226]">
-        <table className="w-full min-w-[720px] text-[12.5px]">
+      <div className="overflow-x-auto rounded-2xl border border-line bg-[var(--color-surface)]">
+        <table className="admin-table w-full min-w-[720px] text-[13px]">
           <thead className="text-[11px] uppercase tracking-wide text-muted">
             <tr>
               <th className="px-3 py-2 text-start">Time</th>
@@ -84,12 +96,12 @@ export default function AdminLogs() {
           <tbody>
             {logs.map((log) => (
               <tr key={log.id} className="border-t border-line dark:border-white/10">
-                <td className="px-3 py-2 text-muted">{new Date(log.ts).toLocaleString('en-GB')}</td>
-                <td className="px-3 py-2"><span className={`chip ${tone(log.action)}`}>{log.action}</span></td>
-                <td className="px-3 py-2 num">{log.actorPhone ?? '—'}</td>
-                <td className="px-3 py-2 num">{log.subject ?? '—'}</td>
-                <td className="px-3 py-2 text-muted">{log.outcome}</td>
-                <td className="px-3 py-2 text-muted">{Object.entries(log.detail ?? {}).slice(0, 3).map(([key, value]) => `${key}=${value}`).join(' · ')}</td>
+                <td data-label="Time" className="px-3 py-2 text-muted">{new Date(log.ts).toLocaleString('en-GB')}</td>
+                <td data-label="Action" className="px-3 py-2"><span className={`chip ${tone(log.action)}`}>{log.action}</span></td>
+                <td data-label="Actor" className="px-3 py-2 num">{log.actorPhone ?? '—'}</td>
+                <td data-label="Subject" className="px-3 py-2 num">{log.subject ?? '—'}</td>
+                <td data-label="Outcome" className="px-3 py-2 text-muted">{log.outcome}</td>
+                <td data-label="Detail" className="px-3 py-2 text-muted">{Object.entries(log.detail ?? {}).slice(0, 3).map(([key, value]) => `${key}=${value}`).join(' · ') || '—'}</td>
               </tr>
             ))}
             {logs.length === 0 && <tr><td className="px-3 py-6 text-center text-muted" colSpan={6}>Nothing logged for this filter yet.</td></tr>}
@@ -98,9 +110,9 @@ export default function AdminLogs() {
       </div>
 
       <div className="flex items-center justify-between">
-        <button className="btn" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
-        <span className="text-[12px] text-muted">Page {page} of {pages}</span>
-        <button className="btn" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
+        <button className="btn pager-btn" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
+        <span className="text-[13px] text-muted">Page {page} of {pages}</span>
+        <button className="btn pager-btn" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
       </div>
     </div>
   );

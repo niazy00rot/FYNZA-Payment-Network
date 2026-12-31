@@ -1,0 +1,23 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser = await puppeteer.launch({ executablePath:'/usr/bin/google-chrome', headless:'new',
+  args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors'] });
+const page = await browser.newPage();
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const u = await (await fetch(`${B}/api/auth/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone:'01233445566',password:'Fynza#2026'})})).json();
+await page.setViewport({width:1440,height:900});
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(1200);
+await page.evaluate(()=>window.scrollTo(0, document.body.scrollHeight)); await wait(500);
+await page.screenshot({path:'/downloads/bottom-login-desktop.png'});
+await page.evaluate(()=>{ localStorage.setItem('transec.theme','light'); document.documentElement.classList.remove('dark'); });
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(1200);
+await page.screenshot({path:'/downloads/light-login.png'});
+await page.evaluate((t)=>localStorage.setItem('transec.token',t), u.token);
+await page.goto(`${B}/`,{waitUntil:'networkidle2'}); await wait(2000);
+await page.screenshot({path:'/downloads/light-home.png'});
+await page.evaluate(()=>window.scrollTo(0, document.body.scrollHeight)); await wait(600);
+await page.screenshot({path:'/downloads/bottom-home-desktop.png'});
+await page.goto(`${B}/register`,{waitUntil:'networkidle2'}); await wait(1200);
+await page.evaluate(()=>window.scrollTo(0, document.body.scrollHeight)); await wait(500);
+await page.screenshot({path:'/downloads/bottom-register-desktop.png'});
+await browser.close(); console.log('shots7 done');

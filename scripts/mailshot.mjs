@@ -1,0 +1,12 @@
+import puppeteer from 'puppeteer-core';
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const b=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage']});
+const p=await b.newPage();
+await p.setViewport({width:520,height:980,deviceScaleFactor:2});
+await p.goto('https://mailnesia.com/mailbox/otpship2',{waitUntil:'networkidle2'}); await wait(1200);
+const rows=await p.evaluate(()=>[...document.querySelectorAll('a')].filter(a=>/mailbox\/otpship2\/\d+/.test(a.getAttribute('href')||'')).map(a=>({href:a.getAttribute('href'), text:(a.closest('tr')?.innerText||'')})));
+const codeRow=rows.find(r=>/sign-up code/i.test(r.text)) || rows[0];
+await p.goto('https://mailnesia.com'+codeRow.href,{waitUntil:'networkidle2'}); await wait(1200);
+await p.screenshot({path:'/downloads/features/rep/mail1-code-email.png'});
+console.log('shot', codeRow.href, '|', await p.title());
+await b.close();

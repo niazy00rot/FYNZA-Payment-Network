@@ -1,0 +1,17 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const page=await browser.newPage();
+await page.setCacheEnabled(false);
+await page.setViewport({width:430,height:900,deviceScaleFactor:2});
+await page.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+await page.goto(`${B}/forgot`,{waitUntil:'networkidle2'}); await wait(900);
+await page.screenshot({path:'/downloads/forgot-3-mobile-step1.png'});
+await page.type('#accountNumber','01122711313'); await wait(300);
+await page.screenshot({path:'/downloads/forgot-3-mobile-typed.png'});
+await page.evaluate(()=>{ const b=[...document.querySelectorAll('button')].find(n=>/Send the code/i.test(n.textContent)); b && b.click(); });
+await wait(2500);
+await page.screenshot({path:'/downloads/forgot-3-mobile-reset.png'});
+console.log(await page.evaluate(()=>document.body.innerText.replace(/\n/g,' | ').slice(0,300)));
+await browser.close();

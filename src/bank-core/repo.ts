@@ -234,10 +234,13 @@ export async function reconcileDay(pool: Pool, day: string): Promise<{
   closingMinor: number;
   movements: number;
   accounts: number;
+  /** The day's movements split by transfer reference, so the centre can compare
+   *  the same movements it recorded instead of two different populations. */
+  byRef: { ref: string; debitsMinor: number; creditsMinor: number }[];
 }> {
   const accounts = await pool.query<{ account_number: string }>(`select account_number from accounts`);
-  const ledger = await pool.query<{ account_number: string; direction: string; amount_minor: string; created_at: Date }>(
-    `select account_number, direction, amount_minor, created_at from ledger order by created_at asc`,
+  const ledger = await pool.query<{ account_number: string; direction: string; amount_minor: string; transfer_ref: string; created_at: Date }>(
+    `select account_number, direction, amount_minor, transfer_ref, created_at from ledger order by created_at asc`,
   );
 
   const opening = new Map<string, number>();
@@ -250,6 +253,7 @@ export async function reconcileDay(pool: Pool, day: string): Promise<{
   let debits = 0;
   let credits = 0;
   let movements = 0;
+  const byRef = new Map<string, { debitsMinor: number; creditsMinor: number }>();
 
   for (const row of ledger.rows) {
     const signed = signedAmount(row.direction, Number(row.amount_minor));
@@ -261,6 +265,10 @@ export async function reconcileDay(pool: Pool, day: string): Promise<{
       movements += 1;
       if (signed >= 0) credits += signed;
       else debits += -signed;
+      const bucket = byRef.get(row.transfer_ref) ?? { debitsMinor: 0, creditsMinor: 0 };
+      if (signed >= 0) bucket.creditsMinor += signed;
+      else bucket.debitsMinor += -signed;
+      byRef.set(row.transfer_ref, bucket);
     }
   }
 
@@ -279,5 +287,6 @@ export async function reconcileDay(pool: Pool, day: string): Promise<{
     closingMinor: closingTotal,
     movements,
     accounts: accounts.rowCount ?? 0,
+    byRef: [...byRef.entries()].map(([ref, value]) => ({ ref, ...value })),
   };
 }

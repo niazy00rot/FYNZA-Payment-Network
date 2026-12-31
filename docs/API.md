@@ -2,28 +2,136 @@
 
 كل الخدمات بتتكلم JSON. الخدمات الداخلية بتحتاج هيدر `x-internal-key`.
 
-## الخادم المركزي — http://localhost:4000
+الجداول دي متولّدة من تسجيل المسارات في الكود نفسه (٣١ ديسمبر ٢٠٢٦): `src/central/app.ts` لواجهات
+العميل، `src/central/admin.ts` للكونسول، `src/ipn/app.ts` للشبكة، و`src/bank-core/app.ts` للبنوك.
+كل مسار مسجّل في الكود موجود هنا، والوصف التفصيلي لكل طلب ورد موجود في الكود اللي بيخدمه.
 
-| Method | Path | الوصف | Auth |
-|---|---|---|---|
-| POST | `/api/auth/login` | `{phone \| email, password}` → `{token, user, balance}` — the identifier is a mobile number or an email address | — |
-| POST | `/api/auth/logout` | إنهاء الجلسة | Bearer |
-| GET | `/api/me` | بيانات المستخدم + الرصيد + حالة الإيقاف | Bearer |
-| GET | `/api/network` | حالة البنوك والـ IPN وزمن الاستجابة | Bearer |
-| GET | `/api/resolve?phone=` | دليل الشبكة بالرقم | Bearer |
-| GET | `/api/resolve?name=` | بحث بالاسم | Bearer |
-| GET | `/api/beneficiaries` | قائمة المستفيدين | Bearer |
-| POST | `/api/beneficiaries` | `{phone}` | Bearer |
-| DELETE | `/api/beneficiaries/:id` | حذف مستفيد | Bearer |
-| POST | `/api/transfers` | `{amount, phone \| beneficiaryId, note?}` + `Idempotency-Key` | Bearer |
-| GET | `/api/transfers/:id` | تفاصيل تحويل | Bearer |
-| GET | `/api/transactions?limit=` | السجل (وارد + صادر) | Bearer |
-| GET | `/api/alerts` | التنبيهات + حالة الإيقاف | Bearer |
-| POST | `/api/alerts/:id/release` | رفع الإيقاف (وضع العرض فقط) | Bearer |
-| GET | `/api/events?token=` | SSE للأحداث اللحظية | token |
-| GET | `/api/demo/accounts` | حسابات العرض (وضع العرض فقط) | — |
-| POST | `/api/demo/reset` | إعادة ضبط حالة العرض | Bearer |
-| GET | `/health` | صحة الخادم + الشبكة | — |
+## المصادقة
+
+- كل `/api/...` ما عدا `login` و`register` و`forgot` و`reset` و`/api/demo/accounts` بيتطلب
+  `Authorization: Bearer <token>`.
+- كل `/api/admin/...` بيعدّي على `requireUser` ثم `requireAdmin`.
+- كل `/internal/...` في البنوك، وكتابات `/v1/...` في الـIPN، بتتطلب هيدر `x-internal-key`.
+
+## الخادم المركزي — واجهات العميل (47 مسار)
+
+| Method | Path |
+|---|---|
+| GET | `/health` |
+| POST | `/api/auth/login` |
+| POST | `/api/auth/register` |
+| POST | `/api/auth/forgot` |
+| POST | `/api/auth/reset` |
+| POST | `/api/auth/logout` |
+| POST | `/api/me/password` |
+| GET | `/api/me` |
+| GET | `/api/network` |
+| GET | `/api/resolve` |
+| GET | `/api/beneficiaries` |
+| POST | `/api/beneficiaries` |
+| PATCH | `/api/beneficiaries/:id` |
+| DELETE | `/api/beneficiaries/:id` |
+| POST | `/api/transfers` |
+| GET | `/api/transfers/:id` |
+| GET | `/api/transactions` |
+| POST | `/api/me/deposit` |
+| POST | `/api/me/withdraw` |
+| POST | `/api/me/statement` |
+| GET | `/api/me/qr` |
+| GET | `host` |
+| GET | `/api/alerts` |
+| POST | `/api/alerts/:id/release` |
+| GET | `/api/demo/accounts` |
+| POST | `/api/demo/reset` |
+| GET | `/api/events` |
+| GET | `/api/me/key` |
+| GET | `/api/me/key/demo` |
+| POST | `/api/me/key/request` |
+| POST | `/api/me/key` |
+| GET | `/api/me/pin` |
+| POST | `/api/me/pin` |
+| POST | `/api/me/pin/verify` |
+| POST | `/api/me/pin/demo` |
+| POST | `/api/me/pin/otp/request` |
+| POST | `/api/me/pin/reset` |
+| GET | `/api/me/savings` |
+| POST | `/api/me/savings/reveal` |
+| POST | `/api/me/savings` |
+| POST | `/api/me/savings/:id/release` |
+| GET | `/api/me/limit` |
+| POST | `/api/me/limit/request` |
+| POST | `/api/me/limit/confirm` |
+| GET | `/api/me/sessions` |
+| POST | `/api/me/sessions/:id/end` |
+| POST | `/api/me/sessions/end-others` |
+
+## الخادم المركزي — الكونسول (37 مسار)
+
+| Method | Path |
+|---|---|
+| GET | `/api/admin/tts` |
+| GET | `/api/admin/overview` |
+| GET | `/api/admin/live` |
+| GET | `/api/admin/incidents` |
+| POST | `/api/admin/ask-log` |
+| GET | `/api/admin/ask-log` |
+| GET | `/api/admin/rules` |
+| POST | `/api/admin/rules/:rule` |
+| GET | `/api/admin/queue` |
+| GET | `/api/admin/alerts/:id/detail` |
+| POST | `/api/admin/alerts/:id/review` |
+| POST | `/api/admin/alerts/:id/release` |
+| POST | `/api/admin/alerts/:id/close` |
+| POST | `/api/admin/alerts/:id/confirm` |
+| GET | `/api/admin/simulate` |
+| POST | `/api/admin/simulate` |
+| POST | `/api/admin/simulate/clear` |
+| GET | `/api/admin/users` |
+| POST | `/api/admin/users` |
+| POST | `/api/admin/users/:id/transfer-key` |
+| PATCH | `/api/admin/users/:id` |
+| POST | `/api/admin/users/:id/unlock` |
+| DELETE | `/api/admin/users/:id` |
+| GET | `/api/admin/alerts` |
+| POST | `/api/admin/alerts/:id/ack` |
+| POST | `/api/admin/users/:id/review` |
+| GET | `/api/admin/transfers` |
+| GET | `/api/admin/logs` |
+| GET | `/api/admin/reconciliation` |
+| POST | `/api/admin/reconciliation` |
+| GET | `/api/admin/reconciliation/runs` |
+| GET | `/api/admin/transfers.csv` |
+| GET | `/api/admin/logs.csv` |
+| GET | `/api/admin/reconciliation/runs/:id.csv` |
+| GET | `/api/admin/savings/pots` |
+| POST | `/api/admin/savings/:id/mature` |
+| POST | `/api/admin/users/:id/age` |
+
+## شبكة IPN — http://localhost:4100 (6 مسار)
+
+| Method | Path |
+|---|---|
+| GET | `/health` |
+| POST | `/v1/directory` |
+| GET | `/v1/directory` |
+| GET | `/v1/resolve` |
+| POST | `/v1/transfers` |
+| GET | `/v1/transfers/:reference` |
+
+## البنوك (A–E) — 4201–4205 (10 مسار)
+
+| Method | Path |
+|---|---|
+| GET | `/health` |
+| GET | `/internal/accounts` |
+| GET | `/internal/accounts/:accountNumber` |
+| GET | `/internal/lookup` |
+| POST | `/internal/accounts` |
+| POST | `/internal/debit` |
+| POST | `/internal/credit` |
+| POST | `/internal/reverse` |
+| GET | `/internal/reconciliation` |
+| GET | `/internal/accounts/:accountNumber/ledger` |
 
 ### أخطاء التحويل
 | الكود | HTTP | المعنى |
@@ -33,29 +141,6 @@
 | `ACCOUNT_FLAGGED` | 423 | الحساب موقوف من تنبيه سابق |
 | `SELF_TRANSFER` | 400 | تحويل لنفس الحساب |
 | `RECIPIENT_NOT_FOUND` | 404 | الرقم مش على الشبكة |
-
-## شبكة IPN — http://localhost:4100
-
-| Method | Path | الوصف |
-|---|---|---|
-| GET | `/health` | حالة الشبكة + البنوك الخمسة |
-| POST | `/v1/directory` | تسجيل حساب في دليل الشبكة |
-| GET | `/v1/resolve?phone=` / `?name=` | البحث في الدليل |
-| POST | `/v1/transfers` | تنفيذ تحويل (خصم + إيداع + تسوية) |
-| GET | `/v1/transfers/:reference` | حالة رسالة تحويل |
-
-## البنوك (A–E) — 4201–4205
-
-| Method | Path | الوصف |
-|---|---|---|
-| GET | `/health` | صحة البنك وعدد الحسابات |
-| GET | `/internal/accounts/:acc` | بيانات الحساب والرصيد |
-| GET | `/internal/accounts/:acc/ledger` | دفتر اليومية |
-| GET | `/internal/lookup?phone=` | بحث بالرقم |
-| POST | `/internal/accounts` | إنشاء حساب (تجهيز بيانات) — يبدأ من صفر، والفلوس بتيجي من تحويل من الخزينة |
-| POST | `/internal/debit` | خصم (idempotent) |
-| POST | `/internal/credit` | إيداع (idempotent) |
-| POST | `/internal/reverse` | عكس خصم |
 
 ## الرصيد والخزينة
 

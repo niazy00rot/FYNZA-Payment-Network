@@ -12,6 +12,12 @@ RUN npm run build:web
 
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
+# The transfer key is an SVG rendered by sharp, and librsvg draws text through
+# fontconfig: without a font installed every letter comes out as an empty box.
+# This lives in the image, not in a running container, so a rebuild keeps it.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json

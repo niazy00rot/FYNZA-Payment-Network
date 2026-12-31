@@ -22,13 +22,16 @@ A full Arabic description of the project, the demo scenario and the simulation l
 | Path | What it is |
 |---|---|
 | `src/central/` | **Central server** (port 4000). The only service the app talks to. Owns users, sessions, login lockout, beneficiaries, transfers, the daily limit, the confirmation codes, the audit log, the email receipts, the identity check, the admin API, and the SSE stream that pushes balance changes to the browser. Also serves the built front end. |
-| `src/central/fraud/` | The fraud decision: `engine.ts` holds the one rule, `wiring.ts` is the only place it is constructed. |
+| `src/central/rules.ts` | **The fraud rules**: seventeen plain queries over the ledger, each with a severity and a sentence saying what it saw. A hit holds the transfer instead of settling it, opens a case in the console queue and writes an alert; the operator then confirms or releases it. `src/central/fraud/` keeps the first single-rule engine behind the same interface. |
 | `src/bank-a/`, `src/bank-b/`, `src/bank-c/`, `src/bank-d/`, `src/bank-e/` | **The five banks** (ports 4201–4205). Each is a separate service with its own database, its own customers, accounts and balances. Nile Bank is A, Horizon Bank is B, Delta Bank is C, Pyramid Bank is D, Sahara Bank is E. They share code through `bank-core` but no data. |
 | `src/bank-core/` | Shared bank implementation: schema, repository (balances, debit, credit, day reconciliation), HTTP routes, the internal-key guard. |
 | `src/ipn/` | **The network switch** (port 4100). Holds the phone-to-bank directory, receives a transfer, debits the sender's bank, credits the receiver's bank, and reverses the debit if the credit fails. Writes the settlement record. |
 | `src/shared/` | Cross-service helpers: money in minor units, database pool, HTTP error shape, ids, logger, config (every environment variable is read here or in the service that owns it). |
+| `services/risk/` | **Risk sidecar** (Python, FastAPI). Optional: when `RISK_URL` is set, central asks it to score a pending transfer before the rules decide. It can hold money, never release it, and if it is down or slow the rules decide exactly as before. The trained model is `services/risk/artifacts/model.joblib`. |
+| `tts/` | **Arabic speech service**: turns the hold sentence into an mp3 for the console over the Edge TTS websocket, no key and no cloud account, every sentence cached on disk by its hash. |
+| `ops/build.sh` | The standard build: prunes the build cache, rebuilds the image and reports disk. |
 | `web/` | **Customer app and admin console**. React 19, Vite, React Router, Tailwind v4. All HTTP calls live in `web/src/api.js`; screens in `web/src/pages/`; the shared shell, money-path animation and UI primitives in `web/src/components/`. `web/src/styles.css` holds the design tokens (colour, spacing, type scale, motion) that every screen uses. |
-| `tests/` | **Acceptance tests**: 37 tests that run against a real PostgreSQL and real HTTP, covering transfers, fraud, limits, lockout, sessions, reconciliation and email. |
+| `tests/` | **Acceptance tests**: 36 tests that run against a real PostgreSQL and real HTTP, covering transfers, fraud, limits, lockout, sessions, reconciliation and email. |
 | `scripts/` | One-command local run (`dev-up.mjs`), database creation, an end-to-end browser script, and the Puppeteer screenshot scripts used to capture the live screens. |
 | `infra/aws/` | **AWS provisioning and deployment** (Python, boto3): `provision.py` creates the cloud structure, `deploy.py` ships the app, `security_tests.py` proves the boundaries hold, `teardown_old.py` removes a retired stack. See section 7. |
 | `infra/postgres/init/` | SQL that creates the six databases on first start of the Postgres container. |
@@ -93,7 +96,7 @@ The front end runs on **http://localhost:5173** through Vite; the services behav
 npm test
 ```
 
-37 tests, 37 pass, 0 fail, about 15 seconds. They start their own PostgreSQL, start the seven
+36 tests, about 15 seconds, run against a real PostgreSQL and real HTTP. They start their own PostgreSQL, start the seven
 services over HTTP, and drive them like a client would, so they check the system and not a mock of
 it.
 
@@ -143,7 +146,8 @@ Each of these is a real behaviour with a test behind it.
 | **Sign-in by phone or email**: one identifier, either the mobile number or the email address on the account; lockout counts per account whichever was typed | `src/central/app.ts`, `web/src/pages/Login.jsx` |
 | **Balances are computed from the ledger, never stored**: a balance is the sum of an account's ledger entries; the treasury account (`900000000001`, Nile Bank) funds every opening grant as a real debit + credit pair | `src/bank-core/repo.ts` (`getBalanceMinor`), `src/central/accounts.ts` (`grantFromTreasury`), `src/central/seed.ts` |
 | **Welcome bonus**: a self-registered account starts with 1,000 EGP from the treasury, recorded as a settled transfer so it shows in History | `src/central/accounts.ts`, `src/shared/config.ts` (`SIGNUP_BONUS_MINOR`) |
-| **One fraud rule**: more than one distinct recipient inside 300 seconds means the transfer is refused, the account is flagged, and an alert is raised. Swappable: implement `FraudEngine` and return it from `createFraudEngine` | `src/central/fraud/engine.ts`, `src/central/fraud/wiring.ts` |
+| **Seventeen fraud rules**: circular flow, rapid drain, smurfing, threshold avoidance, a new beneficiary with a large first payment, a dormant account waking, an unusual hour, repeated failures and the rest. Each is a plain query over the ledger with a severity the operator can change; a high-severity hit holds the money, opens a case and alerts, and nothing moves until an operator confirms or releases it | `src/central/rules.ts`, `src/central/admin.ts`, `web/src/pages/AdminQueue.jsx` |
+| **Optional risk model**: central can ask the `services/risk` sidecar to score a pending transfer first; the sidecar may hold, never release, and a sidecar that is down leaves the rules in charge | `src/central/risk.ts`, `services/risk/app.py` |
 | **Refused transfers are audited**, including a transfer to a phone number that has no account (`TRANSFER_REFUSED`, reason `RECIPIENT_NOT_FOUND`, with the account and the number tried) | `src/central/audit.ts`, `src/central/service.ts` |
 | **Login lockout**: 5 wrong passwords in 300 seconds locks the account for 15 minutes, and 30 failures from one source blocks that source | `src/central/auth.ts`, `src/shared/config.ts` |
 | **Daily transfer limit** per account, with the transfer that would exceed it refused; raising the limit needs a code sent to the account's email | `src/central/service.ts`, `src/central/otp.ts`, `web/src/pages/Limits.jsx` |
@@ -152,7 +156,7 @@ Each of these is a real behaviour with a test behind it.
 | **Reconciliation report**: the bank sums its own ledger for a day, the central server compares it with its records, and the run is stored with its result | `src/central/controls.ts`, `src/bank-core/repo.ts` (`reconcileDay`), `web/src/pages/AdminReconciliation.jsx` |
 | **Identity document check**: the photo goes to private S3, then Amazon Rekognition reads text and faces from it and the result is returned to the customer | `src/central/identity.ts`, `web/src/pages/Identity.jsx` |
 | **Branded receipts** for both parties on every settled transfer, with the logo attached inline (CID), sent through SMTP | `src/central/mailer.ts`, `src/central/otp.ts` |
-| **Admin console**: overview, users, transfers, audit log, reconciliation | `src/central/admin.ts`, `web/src/pages/Admin*.jsx` |
+| **Admin console**: the queue of held transfers and review cases with confirm and release, users, transfers, the audit log, alerts, the rules and their severities, reconciliation, and the overview figures | `src/central/admin.ts`, `web/src/pages/Admin*.jsx` |
 
 The customer app has these screens: sign in, register, email verification, home, transfer,
 beneficiaries, history, identity, limits, sessions. The admin console has users, transfers, audit

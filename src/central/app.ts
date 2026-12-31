@@ -12,24 +12,27 @@ import { hashPassword, isValidEgyptianMobile, normalizePhone, verifyPassword } f
 import { NetworkClient } from './bankClient';
 import { alertDto, transferDto, userDto } from './dto';
 import { EventBus } from './events';
-import { createFraudEngine } from './fraud/wiring';
 import { ApiError, createCustomer } from './accounts';
 import { createAdminRouter } from './admin';
 import { SEEDED_PASSWORD } from './seed';
-import { REVIEW_STATE, cardDto, createCardRouter, findActiveCard } from './cards';
-import { buildReconciliation, describeAddress, describeDevice, effectiveLimitMinor, hasPaidRecipient, issueCode, limitSnapshot, OTP_PURPOSES, sentTodayMinor, verifyCode } from './controls';
+import { createCardRouter, REVIEW_STATE } from './cards';
+import { buildReconciliation, describeAddress, describeDevice, effectiveLimitMinor, issueCode, limitSnapshot, OTP_PURPOSES, sentTodayMinor, verifyCode } from './controls';
 import { createHash } from 'node:crypto';
 import { audit } from './audit';
-import { createConsoleTransport, createOtpRouter, createSmtpTransport } from './otp';
+import { OTP_MAX_ATTEMPTS, OTP_TTL_SECONDS, codeForRow, codeHash, createConsoleTransport, createOtpRouter, createSmtpTransport } from './otp';
+import { buildCodeEmail } from './mailer';
 import { buildTransferEmail, logoAttachment } from './mailer';
-import { identityStorageAvailable, verifyIdentityDocument } from './identity';
+import { activeKey, issueTransferKey, verifyTransferKey } from './transferKey';
+import { recordHold } from './holds';
+import { evaluateRules } from './rules';
+import { LOCK_MONTHS, REVEAL_SECONDS, checkPin, depositToSavings, listSavings, pinLooksValid, pinState, releaseSavings, setPin } from './savings';
 import { buildStatement } from './statements';
 import { presignGet, putObject, storageAvailable } from './storage';
 import QRCode from 'qrcode';
-import type { FraudEngine } from './fraud/engine';
 import * as repo from './repo';
 import type { UserRow } from './repo';
 import {
+  SIGNUP_BONUS_MINOR,
   TRANSFER_LIMITS,
   LOGIN_MAX_ATTEMPTS,
   LOGIN_WINDOW_SECONDS,
@@ -37,7 +40,6 @@ import {
   LOGIN_MAX_ATTEMPTS_PER_SOURCE,
   LOGIN_DEMO_EXEMPT,
   SEEDED_PHONES,
-  CONFIRM_NEW_RECIPIENT,
 } from '../shared/config';
 
 export interface CentralOptions {
@@ -96,6 +98,9 @@ function maskEmail(email: string | null | undefined): string | null {
 
 async function resolveIdentifier(pool: Pool, raw: string): Promise<UserRow | null> {
   const value = raw.replace(/\s/g, '');
+  // The sign-in field takes a mobile number or an email address, so the reset
+  // flow has to resolve either one: the customer types it once, not twice.
+  if (value.includes('@')) return repo.findUserByEmail(pool, value);
   if (!/^[0-9]{6,24}$/.test(value)) return null;
   if (/^01[0-9]{9}$/.test(value)) {
     const byPhone = await repo.findUserByPhone(pool, value);
@@ -110,9 +115,11 @@ const transferSchema = z
     note: z.string().max(140).optional(),
     beneficiaryId: z.string().optional(),
     phone: z.string().optional(),
-    code: z.string().regex(/^\d{6}$/).optional(),
+    currency: z.string().optional(),
+    keyImage: z.string().min(64).max(8_000_000).optional(),
   })
-  .refine((data) => Boolean(data.beneficiaryId || data.phone), { message: 'اختر مستفيداً أو أدخل رقم هاتف', path: ['phone'] });
+  .refine((data) => Boolean(data.beneficiaryId || data.phone), { message: 'اختر مستفيداً أو أدخل رقم هاتف', path: ['phone'] })
+  .refine((data) => !data.currency || data.currency.toUpperCase() === 'EGP', { message: 'هذه الحسابات بالجنيه المصري فقط', path: ['currency'] });
 
 let busRef: EventBus | null = null;
 export function closeCentralEvents() {
@@ -128,13 +135,54 @@ export function createCentralApp(options: CentralOptions): express.Express {
   const mailTransport = process.env.OTP_TRANSPORT === 'console' ? createConsoleTransport(logger) : createSmtpTransport(logger);
   const bus = new EventBus(logger);
   busRef = bus;
-  const fraud: FraudEngine = createFraudEngine({ recentRecipients: (account, since) => repo.recentRecipients(pool, account, since) });
 
   app.disable('x-powered-by');
   // The identity route carries a photo as base64, so it gets its own, larger body
   // limit. Everything else stays small: no other route needs more than 128 kb.
   app.use('/api/identity/verify', express.json({ limit: '8mb' }));
+  app.use('/api/transfers', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '128kb' }));
+
+  // A cheap per-address ceiling in front of /api/. No operator clicking through
+  // the console will reach the general bucket; register and forgot get a tight
+  // one because they are the cheapest routes to hammer. A refused request answers
+  // 429 in the same shape the OTP path already uses, with retryAfterSeconds.
+  const rateBuckets = new Map<string, { tokens: number; updated: number }>();
+  const takeToken = (key: string, capacity: number, perSecond: number) => {
+    const now = Date.now();
+    const bucket = rateBuckets.get(key) ?? { tokens: capacity, updated: now };
+    bucket.tokens = Math.min(capacity, bucket.tokens + ((now - bucket.updated) / 1000) * perSecond);
+    bucket.updated = now;
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      rateBuckets.set(key, bucket);
+      return { ok: true, retryAfterSeconds: 0 };
+    }
+    rateBuckets.set(key, bucket);
+    return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((1 - bucket.tokens) / perSecond)) };
+  };
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    if (rateBuckets.size > 5000) rateBuckets.clear();
+    const address = req.ip ?? 'unknown';
+    const tight = req.path === '/auth/register' || req.path === '/auth/forgot';
+    const verdict = tight
+      ? takeToken(`tight:${address}:${req.path}`, 20, 20 / 600)
+      : takeToken(`api:${address}`, 600, 10);
+    if (!verdict.ok) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSeconds));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: verdict.retryAfterSeconds,
+        message: 'Too many requests from this network. Try again later.',
+      });
+      return;
+    }
+    next();
+  });
   app.use((req, _res, next) => {
     if (req.path.startsWith('/api/') && !req.path.startsWith('/api/events')) {
       logger.debug(`${req.method} ${req.path}`);
@@ -152,6 +200,15 @@ export function createCentralApp(options: CentralOptions): express.Express {
     const user = await repo.getSessionUser(pool, token);
     if (user) void repo.touchSession(pool, token).catch(() => undefined);
     if (!user) {
+      // A token that does not resolve is an attack signal, not just an expired
+      // session: record it so the console can see someone guessing tokens.
+      await audit(pool, logger, {
+        action: 'AUTH_TOKEN_INVALID',
+        subject: `${token.slice(0, 6)}…`,
+        outcome: 'denied',
+        detail: { reason: 'SESSION_NOT_FOUND', path: req.originalUrl?.split('?')[0] ?? null, ip: req.ip ?? null },
+        ip: req.ip ?? null,
+      });
       res.status(401).json({ code: 'SESSION_EXPIRED', message: 'انتهت الجلسة، سجّل الدخول مرة أخرى' });
       return;
     }
@@ -205,7 +262,9 @@ export function createCentralApp(options: CentralOptions): express.Express {
     // Lockout counts per account, whatever identifier was typed: failures on
     // the email and on the phone of the same account count together.
     const failureKey = user?.phone ?? identifier;
-    const seededExempt = LOGIN_DEMO_EXEMPT && user !== null && SEEDED_PHONES.includes(user.phone);
+    // Seeded demo accounts are NOT exempt: a supervisor signs in with exactly these
+    // numbers, so the lockout has to bite on them like it does on any other account.
+    const seededExempt = false;
 
     // A single source hammering the login route, whatever accounts it tries.
     if (ip) {
@@ -379,6 +438,13 @@ export function createCentralApp(options: CentralOptions): express.Express {
           actor: { role: 'user' },
         },
       );
+      // Every account gets its transfer key at sign-up, so the first transfer
+      // never waits on anything.
+      try {
+        await issueTransferKey({ pool, logger }, user);
+      } catch (err) {
+        logger.warn('transfer key could not be issued at registration', { error: String(err) });
+      }
       const account = user.bank_id && user.account_number ? await network.account(user.bank_id as BankId, user.account_number) : null;
       const verificationRequired = process.env.EMAIL_VERIFICATION_REQUIRED === 'true';
       res.status(201).json({
@@ -459,8 +525,8 @@ export function createCentralApp(options: CentralOptions): express.Express {
     try {
       const body = z
         .object({
-          accountNumber: z.string().min(6).max(24).optional(),
-          identifier: z.string().min(6).max(24).optional(),
+          accountNumber: z.string().min(6).max(120).optional(),
+          identifier: z.string().min(6).max(120).optional(),
           code: z.string().regex(/^\d{6}$/),
           password: z.string().min(8).max(128),
         })
@@ -477,6 +543,7 @@ export function createCentralApp(options: CentralOptions): express.Express {
         return;
       }
       await pool.query(`update users set password_hash = $2 where id = $1`, [user.id, hashPassword(body.password)]);
+      await issueTransferKey({ pool, logger }, user);
       const ended = await repo.deleteAllSessions(pool, user.id);
       await audit(pool, logger, {
         action: 'PASSWORD_RESET',
@@ -564,6 +631,8 @@ export function createCentralApp(options: CentralOptions): express.Express {
       return;
     }
     await pool.query(`update users set password_hash = $2 where id = $1`, [user.id, hashPassword(newPassword)]);
+    // A password change retires the transfer key: a stolen picture stops working.
+    await issueTransferKey({ pool, logger }, user);
     const ended = req.token ? await repo.deleteOtherSessions(pool, user.id, req.token) : 0;
     await audit(pool, logger, {
       action: 'PASSWORD_CHANGED',
@@ -584,10 +653,9 @@ export function createCentralApp(options: CentralOptions): express.Express {
       user.bank_id && user.account_number
         ? await network.account(user.bank_id as BankId, user.account_number)
         : { balanceMinor: 0, currency: 'EGP' };
-    const [flag, alerts, card] = await Promise.all([
+    const [flag, alerts] = await Promise.all([
       repo.getActiveFlag(pool, user.account_number ?? ''),
       repo.listAlertsForAccount(pool, user.account_number ?? ''),
-      findActiveCard(pool, user.id),
     ]);
     res.json({
       user: userDto(user),
@@ -595,7 +663,6 @@ export function createCentralApp(options: CentralOptions): express.Express {
       flagged: Boolean(flag),
       flag: flag ? { reason: flag.reason, flaggedAt: new Date(flag.flagged_at).toISOString(), alertId: flag.alert_id } : null,
       openAlerts: alerts.filter((a) => a.status === 'open').length,
-      card: card ? cardDto(card) : null,
       review: {
         state: user.review_state ?? REVIEW_STATE.clear,
         reason: user.review_reason ?? null,
@@ -628,6 +695,15 @@ export function createCentralApp(options: CentralOptions): express.Express {
       res.json({ matches });
       return;
     }
+    await audit(pool, logger, {
+      action: 'SEARCH_REJECTED',
+      actorUserId: (req as any).user?.id ?? null,
+      actorPhone: (req as any).user?.phone ?? null,
+      subject: String(req.query.phone ?? req.query.name ?? req.query.query ?? '').slice(0, 80),
+      outcome: 'denied',
+      detail: { reason: 'INVALID_QUERY', ip: req.ip ?? null },
+      ip: req.ip ?? null,
+    });
     res.status(400).json({ code: 'INVALID_QUERY', message: 'أدخل رقماً أو اسماً للبحث' });
   });
 
@@ -686,6 +762,47 @@ export function createCentralApp(options: CentralOptions): express.Express {
     });
   });
 
+  /** A saved number can be pointed at a different account; the network decides who it is. */
+  app.patch('/api/beneficiaries/:id', requireUser, async (req: AuthedRequest, res) => {
+    const body = z.object({ phone: z.string().min(6) }).parse(req.body);
+    const phone = normalizePhone(body.phone);
+    if (!isValidEgyptianMobile(phone)) {
+      res.status(400).json({ code: 'INVALID_PHONE', message: 'رقم هاتف غير صالح' });
+      return;
+    }
+    const recipient = await network.resolvePhone(phone);
+    if (!recipient) {
+      res.status(404).json({ code: 'RECIPIENT_NOT_FOUND', message: 'لا يوجد حساب بهذا الرقم على شبكة المدفوعات' });
+      return;
+    }
+    if (recipient.accountNumber === req.user!.account_number) {
+      res.status(400).json({ code: 'SELF_TRANSFER', message: 'لا يمكن إضافة حسابك كمستفيد' });
+      return;
+    }
+    const row = await repo.updateBeneficiary(pool, req.user!.id, String(req.params.id), {
+      name: recipient.fullName,
+      phone: recipient.phone,
+      bankId: recipient.bankId,
+      accountNumber: recipient.accountNumber,
+    });
+    if (!row) {
+      res.status(404).json({ code: 'NOT_FOUND', message: 'المستفيد غير موجود' });
+      return;
+    }
+    res.json({
+      beneficiary: {
+        id: row.id,
+        name: row.name,
+        phone: row.phone,
+        bankId: row.bank_id,
+        bankName: BANKS[row.bank_id as BankId]?.name ?? row.bank_id,
+        accountNumber: row.account_number,
+        maskedAccount: `•••• ${row.account_number.slice(-4)}`,
+        createdAt: new Date(row.created_at).toISOString(),
+      },
+    });
+  });
+
   app.delete('/api/beneficiaries/:id', requireUser, async (req: AuthedRequest, res) => {
     const removed = await repo.deleteBeneficiary(pool, req.user!.id, String(req.params.id));
     if (!removed) {
@@ -702,6 +819,21 @@ export function createCentralApp(options: CentralOptions): express.Express {
     const body = transferSchema.parse(req.body);
     const amountMinor = toMinor(body.amount);
     const idempotencyKey = (req.header('idempotency-key') ?? '').trim() || null;
+
+    // Two requests can arrive together with the same key: both miss the lookup
+    // above, one insert wins and the other hits the unique index. The loser must
+    // answer with the transfer that won, not a 500.
+    const insertTransferOnce = async (input: Parameters<typeof repo.insertTransfer>[1]) => {
+      try {
+        return await repo.insertTransfer(pool, input);
+      } catch (err: any) {
+        if (input.idempotencyKey && (err?.code === '23505' || err?.constraint?.includes('idempotency'))) {
+          const existing = await repo.findTransferByIdempotencyKey(pool, input.userId, input.idempotencyKey);
+          if (existing) return existing;
+        }
+        throw err;
+      }
+    };
 
     if (amountMinor < TRANSFER_LIMITS.minMinor) {
       res.status(400).json({ code: 'AMOUNT_TOO_SMALL', message: 'أقل مبلغ للتحويل هو 1.00 ج.م' });
@@ -832,61 +964,63 @@ export function createCentralApp(options: CentralOptions): express.Express {
         };
       }
 
-      // 0b) a recipient this account has never paid needs a code from the registered email
-      if (CONFIRM_NEW_RECIPIENT && !(await hasPaidRecipient(pool, user.account_number, recipientAccount))) {
-        if (!body.code) {
-          const issued = await issueCode({ pool, logger, transport: mailTransport }, user, OTP_PURPOSES.transfer);
-          if (!issued.ok) {
-            return { status: issued.status as any, body: { code: issued.code, message: issued.message } };
-          }
-          await audit(pool, logger, {
-            action: 'TRANSFER_CONFIRMATION_SENT',
-            actorUserId: user.id,
-            actorPhone: user.phone,
-            actorRole: user.role,
-            subject: recipientAccount,
-            detail: { amountMinor, toAccount: recipientAccount, reason: 'NEW_RECIPIENT' },
-            ip: req.ip ?? null,
-          });
-          return {
-            status: 428 as const,
-            body: {
-              code: 'CONFIRMATION_REQUIRED',
-              message: 'A code was sent to the email on this account. Enter it to send to a new recipient.',
-              sentTo: issued.sentTo,
-              expiresInSeconds: issued.expiresInSeconds,
-              reason: 'NEW_RECIPIENT',
-            },
-          };
-        }
-        const verified = await verifyCode({ pool }, user, OTP_PURPOSES.transfer, body.code);
-        if (!verified.ok) {
-          await audit(pool, logger, {
-            action: 'TRANSFER_CONFIRMATION_FAILED',
-            actorUserId: user.id,
-            actorPhone: user.phone,
-            actorRole: user.role,
-            subject: recipientAccount,
-            outcome: 'denied',
-            detail: { code: verified.code, toAccount: recipientAccount },
-            ip: req.ip ?? null,
-          });
-          return { status: verified.status as any, body: { code: verified.code, message: verified.message } };
-        }
+      // The transfer key stands where the emailed code used to be: the picture
+      // carries this account's identity and a token only the current key holds.
+      if (!body.keyImage) {
+        return {
+          status: 428 as const,
+          body: {
+            code: 'KEY_REQUIRED',
+            message: 'Upload your FYNZA transfer key image to send this transfer.',
+            keyPage: '/key',
+          },
+        };
       }
-
-      // 2) fraud check (plain backend function, isolated behind the FraudEngine interface)
-      const decision = await fraud.check({
-        accountNumber: user.account_number,
-        userId: user.id,
-        toAccount: recipientAccount,
-        toName: recipientName,
-        amountMinor,
-        now: new Date(),
+      const keyCheck = await verifyTransferKey(pool, user, Buffer.from(body.keyImage.replace(/^data:[^,]+,/, ''), 'base64'));
+      if (!keyCheck.ok) {
+        await audit(pool, logger, {
+          action: 'TRANSFER_KEY_REFUSED',
+          actorUserId: user.id,
+          actorPhone: user.phone,
+          actorRole: user.role,
+          subject: recipientAccount,
+          outcome: 'denied',
+          detail: { code: keyCheck.code, amountMinor, toAccount: recipientAccount },
+          ip: req.ip ?? null,
+        });
+        return { status: 403 as const, body: { code: keyCheck.code, message: keyCheck.message } };
+      }
+      await audit(pool, logger, {
+        action: 'TRANSFER_KEY_ACCEPTED',
+        actorUserId: user.id,
+        actorPhone: user.phone,
+        actorRole: user.role,
+        subject: recipientAccount,
+        detail: { keyId: keyCheck.keyId, amountMinor, toAccount: recipientAccount },
+        ip: req.ip ?? null,
       });
 
-      if (!decision.allow) {
-        const transfer = await repo.insertTransfer(pool, {
+      // 2) the rules decide. There is no second engine and no model in this path:
+      // every decision a customer meets comes from the rules an operator can see
+      // and change on the settings page. The old distinct-recipients engine used
+      // to refuse transfers here and flag accounts before these rules were asked,
+      // which meant a payment could be blocked by something nobody could inspect.
+      // 2b) the rules. One call, and it is the same code the simulator runs, so a
+      // real payment is judged by exactly the rules an operator can see and
+      // change on the settings page. High stops the money here. Medium lets it
+      // settle and leaves a case for review afterwards. Low is written down and
+      // nothing else happens.
+      const accountAgeDays = (Date.now() - new Date(user.created_at).getTime()) / 86_400_000;
+      const ruleHit = await evaluateRules({
+        pool,
+        fromAccount: user.account_number,
+        toAccount: recipientAccount,
+        amountMinor,
+        accountAgeDays,
+      });
+
+      if (ruleHit && ruleHit.severity === 'high') {
+        const held = await insertTransferOnce({
           id: newId('trf'),
           reference: transferReference(),
           userId: user.id,
@@ -901,56 +1035,58 @@ export function createCentralApp(options: CentralOptions): express.Express {
           amountMinor,
           currency: 'EGP',
           note: body.note ?? null,
-          status: 'refused',
+          status: 'held',
         });
-        const refused = await repo.markTransferRefused(pool, transfer.id, { code: decision.code, reason: decision.reason });
-        const alert = await repo.insertAlert(pool, {
-          id: newId('alt'),
-          accountNumber: user.account_number,
+        const alert = await recordHold(pool, {
           userId: user.id,
-          rule: decision.rule,
-          distinctRecipients: decision.distinctRecipients,
-          windowSeconds: decision.windowSeconds,
-          transferId: transfer.id,
-          detail: { recipients: decision.recipients, relatedTransferIds: decision.relatedTransferIds, amountMinor },
+          accountNumber: user.account_number,
+          transferId: held.id,
+          amountMinor,
+          toAccount: recipientAccount,
+          rule: ruleHit.rule,
+          reasons: [ruleHit.reason],
+          transferIds: ruleHit.transferIds,
+          facts: ruleHit.facts,
+          facts: ruleHit.facts,
+          severity: 'high',
         });
-        await repo.flagAccount(pool, user.account_number, alert.id, decision.reason);
         await audit(pool, logger, {
-          action: 'FRAUD_ALERT',
+          action: 'RISK_HELD',
           actorUserId: user.id,
           actorPhone: user.phone,
           actorRole: user.role,
-          subject: user.account_number,
+          subject: held.reference,
           outcome: 'denied',
-          detail: { alertId: alert.id, rule: decision.rule, distinctRecipients: decision.distinctRecipients, windowSeconds: decision.windowSeconds },
+          detail: { alertId: alert.id, rule: ruleHit.rule, reasons: [ruleHit.reason], amountMinor, toAccount: recipientAccount },
+          ip: req.ip ?? null,
         });
-        await audit(pool, logger, {
-          action: 'TRANSFER_REFUSED',
-          actorUserId: user.id,
-          actorPhone: user.phone,
-          actorRole: user.role,
-          subject: refused.reference,
-          outcome: 'denied',
-          detail: { code: decision.code, amountMinor, toAccount: recipientAccount, transferId: refused.id },
-        });
-
-        bus.publish(user.id, { type: 'alert', payload: alertDto(alert) });
-        bus.publish(user.id, { type: 'transfer', payload: transferDto(refused, user.account_number) });
-
+        bus.publish(user.id, { type: 'transfer', payload: transferDto(held, user.account_number) });
         return {
-          status: 403 as const,
+          status: 202 as const,
           body: {
-            code: 'FRAUD_BLOCKED',
-            message: decision.reason,
-            alert: alertDto(alert),
-            transfer: transferDto(refused, user.account_number),
+            code: 'TRANSFER_HELD',
+            message: 'This transfer is held for a security check. An operator reviews it, and nothing has left your account yet.',
+            risk: { rule: ruleHit.rule, reasons: [ruleHit.reason] },
+            transfer: transferDto(held, user.account_number),
           },
         };
       }
 
+      if (ruleHit && ruleHit.severity === 'low') {
+        await audit(pool, logger, {
+          action: 'RISK_LOGGED',
+          actorUserId: user.id,
+          actorPhone: user.phone,
+          actorRole: user.role,
+          subject: user.account_number,
+          detail: { rule: ruleHit.rule, reasons: [ruleHit.reason], amountMinor, toAccount: recipientAccount },
+          ip: req.ip ?? null,
+        });
+      }
+
       // 3) send it over the IPN
       const reference = transferReference();
-      const transfer = await repo.insertTransfer(pool, {
+      const transfer = await insertTransferOnce({
         id: newId('trf'),
         reference,
         userId: user.id,
@@ -1038,6 +1174,32 @@ export function createCentralApp(options: CentralOptions): express.Express {
           latencyMs: settlement.latencyMs,
         },
       });
+      if (ruleHit && ruleHit.severity === 'medium') {
+        const alert = await recordHold(pool, {
+          userId: user.id,
+          accountNumber: user.account_number,
+          transferId: settled.id,
+          amountMinor,
+          toAccount: recipientAccount,
+          rule: ruleHit.rule,
+          reasons: [ruleHit.reason],
+          transferIds: ruleHit.transferIds,
+          facts: ruleHit.facts,
+          severity: 'medium',
+          kind: 'REVIEW_ONLY',
+        });
+        await audit(pool, logger, {
+          action: 'RISK_FLAGGED',
+          actorUserId: user.id,
+          actorPhone: user.phone,
+          actorRole: user.role,
+          subject: settled.reference,
+          detail: { alertId: alert.id, rule: ruleHit.rule, reasons: [ruleHit.reason], amountMinor, toAccount: recipientAccount },
+          ip: req.ip ?? null,
+        });
+        bus.publish(user.id, { type: 'alert', payload: { id: alert.id, rule: ruleHit.rule, severity: 'medium', transferId: settled.id, amountMinor, kind: 'REVIEW_ONLY' } });
+      }
+
       const senderBalance = await network.account(user.bank_id as BankId, user.account_number);
 
       bus.publish(user.id, { type: 'transfer', payload: transferDto(settled, user.account_number) });
@@ -1116,19 +1278,120 @@ export function createCentralApp(options: CentralOptions): express.Express {
     res.status(outcome.status).json(outcome.body);
   });
 
+
+// Walking transfer ids that are not yours is a probe, and one probe is noise:
+// what matters is a burst. This counts the denials this account has collected
+// and raises one review alert when the burst crosses the line, so the queue
+// learns about it without an operator watching the audit log.
+const PROBE_WINDOW_MINUTES = 10;
+const PROBE_THRESHOLD = 5;
+
+async function raiseProbeBurstAlert(
+  pool: Pool,
+  logger: Logger,
+  input: { userId: string; accountNumber: string | null; phone: string },
+): Promise<void> {
+  const counted = await pool.query<{ n: string }>(
+    `select count(*)::text as n from audit_log
+      where action = 'TRANSFER_PROBE_DENIED' and actor_phone = $1
+        and ts > now() - interval '10 minutes'`,
+    [input.phone],
+  );
+  const probes = Number(counted.rows[0]?.n ?? 0);
+  if (probes < PROBE_THRESHOLD) return;
+  const open = await pool.query(
+    `select 1 from security_alerts where rule = 'PROBE_BURST' and customer_phone = $1
+      and status = 'open' and created_at > now() - interval '10 minutes' limit 1`,
+    [input.phone],
+  );
+  if (open.rowCount) return;
+  await pool.query(
+    `insert into security_alerts (id, user_id, account_number, rule, detail, customer_name, customer_phone)
+     values ($1,$2,$3,$4,$5,(select full_name from users where id=$2),(select phone from users where id=$2))`,
+    [
+      newId('sal'),
+      input.userId,
+      input.accountNumber,
+      'PROBE_BURST',
+      JSON.stringify({
+        kind: 'REVIEW_ONLY',
+        rule: 'PROBE_BURST',
+        facts: { probes, windowMinutes: PROBE_WINDOW_MINUTES },
+        reasons: ['this account asked for transfer ids it does not own, repeatedly, inside ten minutes'],
+        severity: 'medium',
+        simulated: false,
+      }),
+    ],
+  );
+  logger.warn('probe burst alert raised', { phone: input.phone, probes });
+}
+
   app.get('/api/transfers/:id', requireUser, async (req: AuthedRequest, res) => {
     const row = await repo.findTransferById(pool, String(req.params.id));
     if (!row || (row.from_account !== req.user!.account_number && row.to_account !== req.user!.account_number)) {
+      // Walking transfer ids is a probe: log it against the requester.
+      await audit(pool, logger, {
+        action: 'TRANSFER_PROBE_DENIED',
+        actorUserId: req.user!.id,
+        actorPhone: req.user!.phone,
+        subject: String(req.params.id),
+        outcome: 'denied',
+        detail: { reason: row ? 'NOT_OWNER' : 'NOT_FOUND', ip: req.ip ?? null },
+        ip: req.ip ?? null,
+      });
+      await raiseProbeBurstAlert(pool, logger, {
+        userId: req.user!.id,
+        accountNumber: req.user!.account_number ?? null,
+        phone: req.user!.phone,
+      });
       res.status(404).json({ code: 'NOT_FOUND', message: 'التحويل غير موجود' });
       return;
     }
     res.json({ transfer: transferDto(row, req.user!.account_number) });
   });
 
+  /** How long one PIN entry keeps the history readable on the server. */
+  const HISTORY_UNLOCK_MINUTES = 5;
+
+  const historyUnlocked = async (user: any): Promise<boolean> => {
+    const { rows } = await pool.query<{ fresh: boolean }>(
+      `select coalesce(pin_verified_at > now() - ($2 || ' minutes')::interval, false) as fresh from users where id = $1`,
+      [user.id, String(HISTORY_UNLOCK_MINUTES)],
+    );
+    return Boolean(rows[0]?.fresh);
+  };
+
   app.get('/api/transactions', requireUser, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    // The customer's own history is behind the same PIN as the balance.
+    if (!(await historyUnlocked(user))) {
+      res.status(403).json({ code: 'PIN_REQUIRED', message: 'Enter your 4-digit PIN to see your history.' });
+      return;
+    }
     const limit = Math.min(Number(req.query.limit ?? 50) || 50, 100);
-    const rows = await repo.listTransfersForAccount(pool, req.user!.account_number, limit);
-    res.json({ transactions: rows.map((row) => transferDto(row, req.user!.account_number)) });
+    const rows = await repo.listTransfersForAccount(pool, user.account_number, limit);
+    // Whole-period aggregate over the ledger, not a sum of the page above.
+    const summary = await pool.query<{ out_minor: string; in_minor: string; n: string; open_n: string }>(
+      `select
+         coalesce(sum(case when from_account = $1 then amount_minor::numeric end), 0)::text as out_minor,
+         coalesce(sum(case when to_account = $1 then amount_minor::numeric end), 0)::text as in_minor,
+         count(*)::text as n,
+         count(*) filter (where status <> 'settled')::text as open_n
+       from transfers
+       where (from_account = $1 or to_account = $1) and created_at >= now() - interval '30 days'`,
+      [user.account_number],
+    );
+    const sm = summary.rows[0] ?? { out_minor: '0', in_minor: '0', n: '0', open_n: '0' };
+    res.json({
+      transactions: rows.map((row) => transferDto(row, user.account_number)),
+      summary: {
+        windowDays: 30,
+        outMinor: Math.round(Number(sm.out_minor) || 0),
+        inMinor: Math.round(Number(sm.in_minor) || 0),
+        count: Number(sm.n) || 0,
+        openCount: Number(sm.open_n) || 0,
+      },
+    });
   });
 
   // ---------------------------------------------------------------- deposits & withdrawals
@@ -1501,118 +1764,455 @@ export function createCentralApp(options: CentralOptions): express.Express {
     });
   });
 
-  // ---------------------------------------------------------------- identity document
-  app.post('/api/identity/verify', requireUser, async (req: AuthedRequest, res, next) => {
+  /**
+   * The image that authorises a transfer. Issued once per account, downloadable
+   * at any time while it is current, and replaceable on demand. The image is
+   * built here and sent; nothing about it is stored except the token's hash.
+   */
+  const sendKey = async (res: Response, user: any, fresh: boolean) => {
+    const current = await activeKey(pool, user.id);
+    if (!fresh && current) {
+      // Re-downloading: the token cannot be read back from its hash, so a
+      // download re-issues only when the caller asks for a new key.
+      res.json({ exists: true, keyId: current.id, issuedAt: current.issuedAt.toISOString() });
+      return;
+    }
+    const issued = await issueTransferKey({ pool, logger }, user);
+    await audit(pool, logger, {
+      action: 'TRANSFER_KEY_ISSUED',
+      actorUserId: user.id,
+      actorPhone: user.phone,
+      actorRole: user.role,
+      subject: issued.id,
+      detail: { rotated: Boolean(current) },
+    });
+    res.json({
+      exists: true,
+      keyId: issued.id,
+      issuedAt: issued.issuedAt.toISOString(),
+      image: `data:image/png;base64,${issued.image.toString('base64')}`,
+    });
+  };
+
+  app.get('/api/me/key', requireUser, async (req: AuthedRequest, res, next) => {
     try {
-      const body = z
-        .object({
-          imageBase64: z.string().min(64).max(8_000_000),
-          contentType: z.enum(['image/jpeg', 'image/png']).default('image/jpeg'),
-        })
-        .parse(req.body);
-      const user = req.user!;
-      const bytes = Buffer.from(body.imageBase64.replace(/^data:[^,]+,/, ''), 'base64');
-      if (bytes.length > 5_000_000) {
-        res.status(413).json({ code: 'IMAGE_TOO_LARGE', message: 'Keep the photo under 5 MB.' });
+      await sendKey(res, req.user!, false);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Demo only. The customer app needs a key image to walk a transfer on a phone
+   * that has never held one, and the real path needs an emailed code the seeded
+   * addresses cannot receive. With DEMO_MODE off this route is never registered,
+   * so a real deployment cannot probe it. It serves the signed-in customer's own
+   * key and nothing else, rotates the previous image, and logs itself as a demo
+   * fetch so the audit trail reads honestly.
+   */
+  if (DEMO_MODE) {
+    app.get('/api/me/key/demo', requireUser, async (req: AuthedRequest, res, next) => {
+      try {
+        const user = req.user!;
+        if (!user.account_number || user.role === 'admin') {
+          res.status(404).json({ code: 'NOT_A_CUSTOMER', message: 'No customer account on this session.' });
+          return;
+        }
+        const before = await activeKey(pool, user.id);
+        await sendKey(res, user, true);
+        try {
+          await audit(pool, logger, {
+            action: 'DEMO_KEY_FETCH',
+            actorUserId: user.id,
+            actorPhone: user.phone,
+            actorRole: user.role,
+            subject: user.account_number,
+            detail: { demoMode: true, rotatedFrom: before ? before.id : null, forAccount: user.account_number },
+            ip: req.ip ?? null,
+          });
+        } catch (auditErr) {
+          logger.warn('demo key fetch could not be audited', { error: String(auditErr) });
+        }
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  /**
+   * Asking for a key is asking for a new picture that can move money, so it costs
+   * a code by email first. The old key stays live until the code is confirmed:
+   * a half-finished request must never lock a customer out of their own account.
+   */
+  /** One emailed code, whichever action asked for it. */
+  const sendEmailCode = async (user: any, purpose: 'key_issue' | 'pin_reset') => {
+    if (!user.email) {
+      return {
+        ok: false as const,
+        status: 409,
+        code: 'EMAIL_REQUIRED',
+        message: 'Add an email address to your account first: the code is sent there.',
+      };
+    }
+    const rowId = newId('otp');
+    const code = codeForRow(rowId);
+    await pool.query(`update otp_codes set consumed_at = now() where phone = $1 and purpose = $2 and consumed_at is null`, [user.phone, purpose]);
+    await pool.query(
+      `insert into otp_codes (id, phone, user_id, purpose, code_hash, expires_at)
+       values ($1,$2,$3,$4,$5, now() + ($6 || ' seconds')::interval)`,
+      [rowId, user.phone, user.id, purpose, codeHash(user.phone, code), String(OTP_TTL_SECONDS)],
+    );
+    // Test data only. Accounts flagged is_test_data have the code they were issued
+    // captured here, so a QA pass can finish the flow without a real mailbox.
+    const { rows: flagRows } = await pool.query(`select is_test_data from users where id = $1`, [user.id]);
+    if (flagRows[0]?.is_test_data) {
+      await pool.query(
+        `insert into qa_code_capture (id, user_id, phone, purpose, code) values ($1,$2,$3,$4,$5)`,
+        [`qa_${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`, user.id, user.phone, purpose, code],
+      );
+    }
+    const mailPurpose = purpose === 'pin_reset' ? 'pin_reset' : 'key';
+    const mail = buildCodeEmail({ code, minutes: Math.round(OTP_TTL_SECONDS / 60), purpose: mailPurpose as any });
+    await mailTransport.send({ to: user.email, subject: mail.subject, text: mail.text, html: mail.html, attachments: [logoAttachment()] });
+    await audit(pool, logger, {
+      action: 'OTP_REQUESTED',
+      actorUserId: user.id,
+      actorPhone: user.phone,
+      actorRole: user.role,
+      subject: user.email,
+      detail: { purpose },
+    });
+    const [name, domain] = String(user.email).split('@');
+    return {
+      ok: true as const,
+      sent: true,
+      to: `${String(name).slice(0, 2)}${'*'.repeat(Math.max(1, String(name).length - 2))}@${domain}`,
+      expiresInSeconds: OTP_TTL_SECONDS,
+    };
+  };
+
+  /** Verifies and burns a live code for one purpose. */
+  const consumeEmailCode = async (user: any, purpose: string, code: string) => {
+    const { rows } = await pool.query(
+      `select id, code_hash, attempts, expires_at from otp_codes
+        where phone = $1 and purpose = $2 and consumed_at is null
+        order by created_at desc limit 1`,
+      [user.phone, purpose],
+    );
+    const row = rows[0];
+    if (!row || new Date(row.expires_at).getTime() < Date.now() || Number(row.attempts) >= OTP_MAX_ATTEMPTS) {
+      await audit(pool, logger, {
+        action: 'OTP_FAILED', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+        subject: purpose, outcome: 'denied', detail: { reason: 'EXPIRED_OR_MISSING' },
+      });
+      return { ok: false as const, code: 'OTP_EXPIRED', message: 'That code has expired. Ask for a new one.' };
+    }
+    if (codeHash(user.phone, code) !== row.code_hash) {
+      await pool.query(`update otp_codes set attempts = attempts + 1 where id = $1`, [row.id]);
+      await audit(pool, logger, {
+        action: 'OTP_FAILED', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+        subject: purpose, outcome: 'denied', detail: { reason: 'WRONG_CODE' },
+      });
+      return { ok: false as const, code: 'OTP_INVALID', message: 'That code is not right. Check the email and try again.' };
+    }
+    await pool.query(`update otp_codes set consumed_at = now() where id = $1`, [row.id]);
+    await audit(pool, logger, {
+      action: 'OTP_VERIFIED', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+      subject: purpose, detail: { purpose },
+    });
+    return { ok: true as const };
+  };
+
+  app.post('/api/me/key/request', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const outcome = await sendEmailCode(req.user!, 'key_issue');
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ code: outcome.code, message: outcome.message });
         return;
       }
-      const verdict = await verifyIdentityDocument(logger, { userId: user.id, bytes, contentType: body.contentType });
-      const identity = verdict.identity ?? { nationalId: null, nameNormalized: null, birthDate: null };
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  });
 
-      // One identity, one account. The strongest identifier wins: a national ID
-      // number is the same person; a name plus a date of birth only counts when
-      // both match; a name on its own never locks an account.
-      const matches =
-        verdict.documentLike && (identity.nationalId || (identity.nameNormalized && identity.birthDate))
-          ? await repo.findIdentityMatches(pool, { userId: user.id, ...identity })
-          : [];
-      const matchingFields = matches.length ? (identity.nationalId ? ['national ID number'] : ['name', 'date of birth']) : [];
-      let locked = false;
-      let duplicate: Record<string, unknown> | null = null;
-      if (matches.length) {
-        const other = matches[0];
-        await repo.setUserStatus(pool, user.id, 'locked');
-        locked = true;
-        duplicate = {
-          accountNumber: other.accountNumber,
-          phone: other.phone,
-          fullName: other.fullName,
-          matchingFields,
-          nationalId: identity.nationalId,
-        };
-        await repo.createAdminAlert(pool, {
-          id: newId('alt'),
-          kind: 'IDENTITY_DUPLICATE',
-          severity: 'high',
-          userId: user.id,
-          accountNumber: user.account_number ?? null,
-          counterpartUserId: other.userId,
-          counterpartAccountNumber: other.accountNumber ?? null,
-          matchingFields,
-          detail: {
-            nationalId: identity.nationalId,
-            name: identity.nameNormalized,
-            birthDate: identity.birthDate,
-            lockedAccount: user.phone,
-            firstAccount: other.phone,
-          },
-        });
-        await audit(pool, logger, {
-          action: 'IDENTITY_DUPLICATE_LOCKED',
-          actorUserId: user.id,
-          actorPhone: user.phone,
-          actorRole: user.role,
-          subject: other.accountNumber ?? other.phone,
-          outcome: 'denied',
-          detail: { matchingFields, nationalId: identity.nationalId, name: identity.nameNormalized, birthDate: identity.birthDate, lockedAccount: user.account_number, otherAccount: other.accountNumber },
-        });
-      } else if (verdict.documentLike && identity.nameNormalized) {
-        // Same name, no matching number: an operator should look, nobody is locked.
-        const overlaps = await repo.findNameOverlaps(pool, { userId: user.id, nameNormalized: identity.nameNormalized });
-        if (overlaps.length) {
-          await repo.createAdminAlert(pool, {
-            id: newId('alt'),
-            kind: 'IDENTITY_NAME_OVERLAP',
-            severity: 'medium',
-            userId: user.id,
-            accountNumber: user.account_number ?? null,
-            counterpartUserId: overlaps[0].userId,
-            counterpartAccountNumber: overlaps[0].accountNumber ?? null,
-            matchingFields: ['name'],
-            detail: { name: identity.nameNormalized, birthDate: identity.birthDate, otherBirthDate: overlaps[0].birthDate },
-          });
-        }
+  const keyIssueSchema = z.object({ code: z.string().regex(/^\d{6}$/) });
+
+  app.post('/api/me/key', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const parsed = z.object({ code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: 'OTP_REQUIRED', message: 'Enter the 6-digit code we emailed you before a new key is issued.' });
+        return;
       }
+      const verified = await consumeEmailCode(user, 'key_issue', parsed.data.code);
+      if (!verified.ok) {
+        res.status(400).json({ code: verified.code, message: verified.message });
+        return;
+      }
+      await sendKey(res, user, true);
+    } catch (err) {
+      next(err);
+    }
+  });
 
-      await repo.insertIdentityDocument(pool, {
-        id: newId('idn'),
-        userId: user.id,
-        accountNumber: user.account_number ?? null,
-        storageKey: verdict.key,
-        nationalId: identity.nationalId,
-        nameNormalized: identity.nameNormalized,
-        birthDate: identity.birthDate,
-        engine: verdict.engine,
-        documentLike: verdict.documentLike,
-      });
+  // ------------------------------------------------------- the balance PIN
+  const pinSchema = z.object({ pin: z.string().regex(/^\d{4}$/) });
 
+  app.get('/api/me/pin', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      res.json(await pinState(pool, req.user!.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/me/pin', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const parsed = pinSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: 'PIN_FORMAT', message: 'The PIN is four digits.' });
+        return;
+      }
+      const state = await pinState(pool, user.id);
+      if (state.set) {
+        res.status(409).json({ code: 'PIN_ALREADY_SET', message: 'A PIN is already set. Use "forgot PIN" to replace it.' });
+        return;
+      }
+      await setPin(pool, user.id, parsed.data.pin);
       await audit(pool, logger, {
-        action: 'IDENTITY_CHECKED',
-        actorUserId: user.id,
-        actorPhone: user.phone,
-        actorRole: user.role,
-        subject: verdict.key ?? 'identity',
-        outcome: verdict.documentLike ? 'ok' : 'denied',
-        detail: {
-          engine: verdict.engine,
-          textLines: verdict.textLines,
-          faces: verdict.faces,
-          stored: verdict.stored,
-          nationalIdRead: Boolean(identity.nationalId),
-          locked,
-        },
+        action: 'PIN_SET', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+        subject: user.account_number, detail: { firstTime: true }, ip: req.ip ?? null,
       });
-      res.json({ verification: { ...verdict, locked, duplicate }, storageAvailable: identityStorageAvailable() });
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/me/pin/verify', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const parsed = pinSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: 'PIN_FORMAT', message: 'The PIN is four digits.' });
+        return;
+      }
+      const result = await checkPin(pool, user.id, parsed.data.pin);
+      if (!result.ok) {
+        await audit(pool, logger, {
+          action: 'PIN_FAILED', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+          subject: user.account_number, outcome: 'denied',
+          detail: { code: result.code, attemptsLeft: result.attemptsLeft ?? 0 }, ip: req.ip ?? null,
+        });
+        const lockedUntil = 'lockedUntil' in result ? (result as any).lockedUntil ?? null : null;
+        const lockedMinutes = lockedUntil ? Math.max(1, Math.round((new Date(lockedUntil).getTime() - Date.now()) / 60000)) : 60;
+        res.status(result.code === 'PIN_NOT_SET' ? 409 : 403).json({
+          code: result.code,
+          message:
+            result.code === 'PIN_NOT_SET'
+              ? 'Set a 4-digit PIN first.'
+              : result.code === 'PIN_LOCKED'
+                ? `The PIN is locked for the next ${lockedMinutes} minutes. Reset it with a code sent to your email, or wait and try again.`
+                : `That PIN is not right. ${result.attemptsLeft ?? 0} attempts left before it locks.`,
+          attemptsLeft: result.code === 'PIN_LOCKED' ? 0 : (result.attemptsLeft ?? 0),
+          lockedUntil: lockedUntil ? new Date(lockedUntil).toISOString() : null,
+        });
+        return;
+      }
+      res.json({ ok: true, revealSeconds: REVEAL_SECONDS });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Demo only. A walkthrough cannot know the demo customer's PIN, and a PIN screen
+   * that dead-ends the demo is worse than no screen at all. With DEMO_MODE off this
+   * route is never registered. It unlocks history for the signed-in customer's own
+   * account and nothing else, refuses operator sessions, and logs itself so the
+   * audit trail reads honestly. The PIN gate itself is unchanged for every other
+   * account.
+   */
+  if (DEMO_MODE) {
+    app.post('/api/me/pin/demo', requireUser, async (req: AuthedRequest, res, next) => {
+      try {
+        const user = req.user!;
+        if (!user.account_number || user.role === 'admin') {
+          res.status(404).json({ code: 'NOT_A_CUSTOMER', message: 'No customer account on this session.' });
+          return;
+        }
+        await pool.query(
+          `update users set pin_verified_at = now(), pin_attempts = 0, pin_locked_until = null where id = $1`,
+          [user.id],
+        );
+        try {
+          await audit(pool, logger, {
+            action: 'DEMO_PIN_UNLOCK',
+            actorUserId: user.id,
+            actorPhone: user.phone,
+            actorRole: user.role,
+            subject: user.account_number,
+            detail: { demoMode: true, forAccount: user.account_number, unlockMinutes: HISTORY_UNLOCK_MINUTES },
+            ip: req.ip ?? null,
+          });
+        } catch (auditErr) {
+          logger.warn('demo pin unlock could not be audited', { error: String(auditErr) });
+        }
+        res.json({ ok: true, revealSeconds: HISTORY_UNLOCK_MINUTES * 60 });
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  app.post('/api/me/pin/otp/request', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const outcome = await sendEmailCode(req.user!, 'pin_reset');
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ code: outcome.code, message: outcome.message });
+        return;
+      }
+      res.json(outcome);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/me/pin/reset', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const parsed = z.object({ code: z.string().regex(/^\d{6}$/), pin: z.string().regex(/^\d{4}$/) }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: 'PIN_FORMAT', message: 'Enter the 6-digit code and a 4-digit PIN.' });
+        return;
+      }
+      const verified = await consumeEmailCode(user, 'pin_reset', parsed.data.code);
+      if (!verified.ok) {
+        res.status(400).json({ code: verified.code, message: verified.message });
+        return;
+      }
+      await setPin(pool, user.id, parsed.data.pin);
+      await audit(pool, logger, {
+        action: 'PIN_RESET', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+        subject: user.account_number, detail: {}, ip: req.ip ?? null,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ---------------------------------------------------------- savings wallet
+  app.get('/api/me/savings', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const vaults = await listSavings(pool, req.user!.id);
+      // The amounts are not in this payload: they need the PIN.
+      res.json({
+        count: vaults.length,
+        lockedCount: vaults.filter((vault) => vault.locked).length,
+        nextUnlock: vaults.filter((vault) => vault.locked).map((vault) => vault.lockedUntil).sort()[0] ?? null,
+        vaults: vaults.map(({ id, lockMonths, lockedUntil, status, locked, createdAt }) => ({
+          id, lockMonths, lockedUntil, status, locked, createdAt,
+        })),
+        lockPeriods: LOCK_MONTHS,
+        revealSeconds: REVEAL_SECONDS,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/me/savings/reveal', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const parsed = pinSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: 'PIN_FORMAT', message: 'The PIN is four digits.' });
+        return;
+      }
+      const result = await checkPin(pool, user.id, parsed.data.pin);
+      if (!result.ok) {
+        res.status(403).json({
+          code: result.code,
+          message: result.code === 'PIN_NOT_SET' ? 'Set a 4-digit PIN first.' : result.code === 'PIN_LOCKED' ? 'Too many wrong attempts. Reset the PIN with a code sent to your email.' : 'That PIN is not right.',
+          attemptsLeft: result.attemptsLeft ?? 0,
+        });
+        return;
+      }
+      const [vaults, account] = await Promise.all([
+        listSavings(pool, user.id),
+        network.account(user.bank_id as BankId, user.account_number),
+      ]);
+      res.json({ vaults, balanceMinor: account.balanceMinor, revealSeconds: REVEAL_SECONDS });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/me/savings', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      const parsed = z.object({
+        amount: z.number().positive(),
+        lockMonths: z.number().int().refine((value) => (LOCK_MONTHS as readonly number[]).includes(value), { message: 'Pick 1, 3, 6 or 12 months.' }),
+      }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: 'SAVINGS_INPUT', message: 'Choose an amount and a lock period of 1, 3, 6 or 12 months.' });
+        return;
+      }
+      const amountMinor = Math.round(parsed.data.amount * 100);
+      if (amountMinor < 100) {
+        res.status(400).json({ code: 'AMOUNT_TOO_SMALL', message: 'The smallest amount you can lock away is 1.00 EGP.' });
+        return;
+      }
+      try {
+        const outcome = await depositToSavings({ pool, network, logger }, user as any, { amountMinor, lockMonths: parsed.data.lockMonths });
+        await audit(pool, logger, {
+          action: 'SAVINGS_DEPOSIT', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+          subject: outcome.vaultId, detail: { amountMinor, lockMonths: parsed.data.lockMonths, reference: outcome.reference },
+          ip: req.ip ?? null,
+        });
+        res.status(201).json({
+          vaultId: outcome.vaultId,
+          reference: outcome.reference,
+          lockedUntil: outcome.lockedUntil.toISOString(),
+          balanceMinor: outcome.balanceMinor,
+        });
+      } catch (err) {
+        const failure = err as { code?: string; status?: number; message?: string };
+        if (failure.code && failure.status) {
+          res.status(failure.status).json({ code: failure.code, message: failure.message });
+          return;
+        }
+        throw err;
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/me/savings/:id/release', requireUser, async (req: AuthedRequest, res, next) => {
+    try {
+      const user = req.user!;
+      try {
+        const vaultId = String(req.params.id);
+        const outcome = await releaseSavings({ pool, network, logger }, user as any, vaultId);
+        await audit(pool, logger, {
+          action: 'SAVINGS_RELEASE', actorUserId: user.id, actorPhone: user.phone, actorRole: user.role,
+          subject: vaultId, detail: { reference: outcome.reference }, ip: req.ip ?? null,
+        });
+        res.json({ reference: outcome.reference, balanceMinor: outcome.balanceMinor });
+      } catch (err) {
+        const failure = err as { code?: string; status?: number; message?: string };
+        if (failure.code && failure.status) {
+          res.status(failure.status).json({ code: failure.code, message: failure.message });
+          return;
+        }
+        throw err;
+      }
     } catch (err) {
       next(err);
     }
@@ -1620,7 +2220,6 @@ export function createCentralApp(options: CentralOptions): express.Express {
 
   // ---------------------------------------------------------------- one-time codes
   app.use(createOtpRouter({ pool, logger, transport: mailTransport }));
-  app.use(createCardRouter({ pool, logger, requireUser }));
 
   // ---------------------------------------------------------------- admin area
   // ---------------------------------------------------------------- limits and devices
@@ -1732,6 +2331,8 @@ export function createCentralApp(options: CentralOptions): express.Express {
     res.json({ ended: removed });
   });
 
+  // the card rule is enforced here, and the customer screen reads it from here
+  app.use(createCardRouter({ pool, logger, requireUser }));
   app.use(createAdminRouter({ pool, logger, network, requireUser, requireAdmin }));
 
   // ---------------------------------------------------------------- static app
@@ -1751,6 +2352,31 @@ export function createCentralApp(options: CentralOptions): express.Express {
     }
     if (err instanceof UpstreamError) {
       res.status(502).json({ code: err.code, message: `تعذر الوصول إلى ${err.service}` });
+      return;
+    }
+    // A connection the pool could not hand out is capacity, not a bug in the
+    // request: answer 503 with a retry hint so the caller knows to come back.
+    const poolErr = err as { code?: string; message?: string };
+    if (poolErr?.message?.includes('timeout exceeded when trying to connect') || poolErr?.code === 'ETIMEDOUT') {
+      logger.warn('database pool exhausted', { message: poolErr?.message ?? '' });
+      res.setHeader('Retry-After', '2');
+      res.status(503).json({
+        code: 'SERVICE_BUSY',
+        retryAfterSeconds: 2,
+        message: 'The platform is busy right now. Try again in a moment.',
+      });
+      return;
+    }
+    // A body the parser refused (too large, or not the shape it promised) is the
+    // caller's mistake, not ours: answer 413/400 instead of a 500 the caller
+    // cannot act on. An oversized key image was the case that found this.
+    const bodyErr = err as { type?: string; status?: number; statusCode?: number };
+    if (bodyErr?.type === 'entity.too.large' || bodyErr?.status === 413 || bodyErr?.statusCode === 413) {
+      res.status(413).json({ code: 'PAYLOAD_TOO_LARGE', message: 'That upload is larger than this endpoint accepts.' });
+      return;
+    }
+    if (bodyErr?.type === 'entity.parse.failed' || bodyErr?.status === 400) {
+      res.status(400).json({ code: 'INVALID_BODY', message: 'The request body could not be read.' });
       return;
     }
     logger.error('unhandled central error', { message: err instanceof Error ? err.message : String(err) });

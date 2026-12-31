@@ -108,31 +108,13 @@ export function buildTransferEmail(input: TransferEmailInput): { subject: string
   if (input.note) rows.push(row('Note', input.note));
   if (input.balanceAfter) rows.push(row('Balance after', input.balanceAfter));
 
-  const html = `<!doctype html>
-<html><body style="margin:0;padding:0;background:${BRAND.canvas};">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${BRAND.canvas};padding:28px 12px;">
-  <tr><td align="center">
-    <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background:#ffffff;border-radius:18px;overflow:hidden;border:1px solid #E5E9F2;">
-      <tr><td style="background:${BRAND.navy};padding:20px 24px;">${logo()}</td></tr>
-      <tr><td style="background:${BRAND.green};height:3px;line-height:3px;font-size:0;">&nbsp;</td></tr>
-      <tr><td style="padding:24px 24px 8px;">
-        <div style="font:600 12px/16px Helvetica,Arial,sans-serif;color:${accent};text-transform:uppercase;letter-spacing:1.2px;">${heading}</div>
-        <div style="margin-top:10px;font:700 30px/34px Helvetica,Arial,sans-serif;color:${BRAND.navy};">${sign}${input.amount} <span style="font-size:16px;color:${BRAND.muted};">${input.currency}</span></div>
-        <p style="margin:10px 0 0;font:400 14px/21px Helvetica,Arial,sans-serif;color:${BRAND.muted};">${lead}</p>
-      </td></tr>
-      <tr><td style="padding:8px 24px 4px;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${rows.join('')}</table>
-      </td></tr>
-      <tr><td style="padding:18px 24px 24px;">
-        <p style="margin:0;font:400 12px/18px Helvetica,Arial,sans-serif;color:${BRAND.muted};">If you did not expect this transfer, contact your bank through the FYNZA app. Never share your password or a verification code.</p>
-      </td></tr>
-      <tr><td style="background:${BRAND.canvas};padding:14px 24px;font:400 11px/16px Helvetica,Arial,sans-serif;color:${BRAND.muted};">
-        FYNZA · instant payment network · this message was generated automatically, do not reply
-      </td></tr>
-    </table>
-  </td></tr>
-</table>
-</body></html>`;
+  const body = `
+    <div style="font:700 30px/34px Helvetica,Arial,sans-serif;color:${BRAND.navy};">${sign}${input.amount} <span style="font-size:16px;color:${BRAND.muted};">${input.currency}</span></div>
+    <p style="margin:10px 0 0;font:400 14px/21px Helvetica,Arial,sans-serif;color:${BRAND.muted};">${lead}</p>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:16px;">${rows.join('')}</table>
+    <p style="margin:18px 0 0;font:400 12px/18px Helvetica,Arial,sans-serif;color:${BRAND.muted};">If you did not expect this transfer, contact your bank through the FYNZA app. Never share your password or a verification code.</p>`;
+
+  const html = shell({ heading, accent, preheader: `${heading}: ${sign}${input.amount} ${input.currency} · ${input.reference}`, body });
 
   const text = [
     `FYNZA — ${heading}`,
@@ -239,7 +221,7 @@ export interface CodeEmailInput {
 }
 
 /** Every code has one job, so every code says which job it is doing. */
-export type CodePurpose = 'signup' | 'verify_email' | 'new_recipient' | 'large_transfer' | 'reset_password' | 'limit_change' | 'signin';
+export type CodePurpose = 'signup' | 'verify_email' | 'new_recipient' | 'large_transfer' | 'reset_password' | 'limit_change' | 'signin' | 'key' | 'pin_reset';
 
 const CODE_COPY: Record<CodePurpose, { subject: string; eyebrow: string; heading: string; lead: string; advice: string }> = {
   signup: {
@@ -283,6 +265,20 @@ const CODE_COPY: Record<CodePurpose, { subject: string; eyebrow: string; heading
     heading: 'Confirm a limit change',
     lead: 'Enter this code to change the daily transfer limit on your account.',
     advice: 'If this was not you, do not enter the code and contact your bank.',
+  },
+  key: {
+    subject: 'Your FYNZA transfer key code',
+    eyebrow: 'Transfer key',
+    heading: 'Confirm your new transfer key',
+    lead: 'Enter this code in the app to get your new transfer key picture. Your current key keeps working until you do.',
+    advice: 'If you did not ask for a new key, do not enter the code and change your password in the app.',
+  },
+  pin_reset: {
+    subject: 'Your FYNZA PIN reset code',
+    eyebrow: 'PIN reset',
+    heading: 'Set a new balance PIN',
+    lead: 'Enter this code in the app, then choose a new 4-digit PIN. Your old PIN stops working the moment you do.',
+    advice: 'If you did not ask to reset your PIN, do not enter the code and change your password in the app.',
   },
   signin: {
     subject: 'Your FYNZA sign-in code',

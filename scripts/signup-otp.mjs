@@ -1,0 +1,11 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const p=await browser.newPage();
+await p.setViewport({width:430,height:900,deviceScaleFactor:2});
+await p.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+await p.goto(`${B}/verify?phone=01000000001`,{waitUntil:'networkidle2'}); await wait(2600);
+await p.screenshot({path:'/downloads/signup-otp-step.png'});
+console.log(await p.evaluate(()=>document.body.innerText.replace(/\n/g,' | ').slice(0,220)));
+await browser.close();

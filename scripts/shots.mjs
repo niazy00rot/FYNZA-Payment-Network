@@ -1,0 +1,22 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser = await puppeteer.launch({ executablePath:'/usr/bin/google-chrome', headless:'new',
+  args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors'] });
+const page = await browser.newPage();
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const u = await (await fetch(`${B}/api/auth/login`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone:'01233445566',password:'Fynza#2026'})})).json();
+await page.setViewport({width:1440,height:900});
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(1200);
+await page.screenshot({path:'/downloads/hdr-login-desktop.png'});
+await page.setViewport({width:390,height:844,isMobile:true,deviceScaleFactor:2});
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(1200);
+await page.screenshot({path:'/downloads/hdr-login-phone.png'});
+await page.evaluate((t)=>localStorage.setItem('transec.token',t), u.token);
+await page.setViewport({width:1440,height:900});
+await page.goto(`${B}/`,{waitUntil:'networkidle2'}); await wait(2000);
+await page.screenshot({path:'/downloads/hdr-home-desktop.png'});
+await page.setViewport({width:390,height:844,isMobile:true,deviceScaleFactor:2});
+await page.goto(`${B}/`,{waitUntil:'networkidle2'}); await wait(2000);
+await page.screenshot({path:'/downloads/hdr-home-phone.png'});
+await browser.close();
+console.log('shots done');

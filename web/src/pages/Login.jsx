@@ -89,7 +89,7 @@ export default function Login() {
           <p className="text-[14px] leading-relaxed text-success">{notice}</p>
         ) : null}
         <div>
-          <label className="mb-2 block text-[13px] font-semibold uppercase tracking-[.12em] text-white/45" htmlFor="username">Mobile number or email</label>
+          <label className="mb-2 block text-[13px] font-medium text-[color:var(--text-muted)]" htmlFor="username">Mobile number or email</label>
           <input
             id="username"
             className={`field-line ${touched && !identifierOk ? 'border-b-danger' : ''}`}
@@ -103,8 +103,8 @@ export default function Login() {
         </div>
         <div>
           <div className="mb-2 flex items-baseline justify-between">
-            <label className="block text-[13px] font-semibold uppercase tracking-[.12em] text-white/45" htmlFor="password">Password</label>
-            <Link to="/forgot" className="text-[12.5px] text-white/55 underline decoration-white/25 underline-offset-4 hover:text-white">Forgot password?</Link>
+            <label className="block text-[13px] font-medium text-[color:var(--text-muted)]" htmlFor="password">Password</label>
+            <Link to="/forgot" state={{ identifier: username.trim() }} className="text-[13px] text-white/55 underline decoration-white/25 underline-offset-4 hover:text-white">Forgot password?</Link>
           </div>
           <input
             id="password"
@@ -135,7 +135,7 @@ export default function Login() {
             ) : null}
           </div>
         ) : null}
-        <button className="mt-2 w-full rounded-xl bg-brand px-6 py-4 text-[17px] font-bold text-white transition hover:brightness-110 disabled:opacity-60" disabled={busy || lockedFor > 0}>
+        <button className="mt-2 w-full rounded-xl bg-brand px-6 py-4 text-[16px] font-bold text-white transition hover:brightness-110 disabled:opacity-60" disabled={busy || lockedFor > 0}>
           {busy ? <Spinner /> : lockedFor > 0 ? `Locked · ${clock(lockedFor)}` : 'Sign in'}
         </button>
       </form>

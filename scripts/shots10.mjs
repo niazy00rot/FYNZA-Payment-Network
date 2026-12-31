@@ -1,0 +1,20 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser = await puppeteer.launch({ executablePath:'/usr/bin/google-chrome', headless:'new',
+  args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors'] });
+const page = await browser.newPage();
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+await page.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+await page.setViewport({width:1440,height:900});
+await page.goto(`${B}/login`,{waitUntil:'networkidle2'}); await wait(1300);
+await page.screenshot({path:'/downloads/dark-field-rest.png'});
+await page.focus('#username'); await page.type('#username','01233445566');
+await page.focus('#password'); await page.type('#password','Fynza#2026');
+await page.focus('#username'); await wait(300);
+await page.screenshot({path:'/downloads/dark-field-focus.png'});
+await page.goto(`${B}/register`,{waitUntil:'networkidle2'}); await wait(1300);
+await page.type('#fullName','Ahmed Samir');
+await page.screenshot({path:'/downloads/dark-register-filled.png'});
+const sel = await page.$('#bankId'); await sel.click(); await wait(600);
+await page.screenshot({path:'/downloads/dark-select-open.png'});
+await browser.close(); console.log('done');

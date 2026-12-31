@@ -15,6 +15,7 @@ import { hashPassword, verifyPassword } from './auth';
 import type { NetworkClient } from './bankClient';
 import * as repo from './repo';
 import { grantFromTreasury } from './accounts';
+import { activeKey, issueTransferKey } from './transferKey';
 
 export const SEEDED_PASSWORD = 'Fynza#2026';
 
@@ -185,6 +186,15 @@ export async function seedCustomers(pool: Pool, network: NetworkClient, logger: 
         note: 'Opening balance',
       },
     );
+    // Seeded accounts get a transfer key too, once; a rotation is never undone.
+    // A rendering problem here must never stop the seed from finishing.
+    try {
+      if (!(await activeKey(pool, seeded.user.id))) {
+        await issueTransferKey({ pool, logger }, seeded.user);
+      }
+    } catch (err) {
+      logger.warn('transfer key could not be issued for a seeded account', { phone: account.phone, error: String(err) });
+    }
     byPhone.set(account.phone, { user: seeded.user, bankId: account.bankId, accountNumber: account.accountNumber });
   }
 
@@ -243,6 +253,19 @@ export async function seedCustomers(pool: Pool, network: NetworkClient, logger: 
   }
 
   const banks = Object.values(BANKS).map((bank) => bank.name).join(' و');
+  // The demo customers come with months of history, so their accounts are dated
+  // like it: a rule that treats "an account younger than a week" as a risk does
+  // not fire on a customer who has been here since the summer.
+  try {
+    await pool.query(
+      `update users set created_at = now() - interval '120 days'
+        where phone = any($1) and created_at > now() - interval '1 day'`,
+      [SEEDED_CUSTOMERS.map((customer) => customer.phone)],
+    );
+  } catch (err) {
+    logger.warn('could not backdate the demo accounts', { error: err instanceof Error ? err.message : String(err) });
+  }
+
   logger.info('customer records ready', { accounts: SEEDED_CUSTOMERS.length, banks });
 }
 
@@ -261,8 +284,11 @@ export async function seedAdmin(pool: Pool, logger: Logger): Promise<void> {
       await pool.query(`update users set role = 'admin', email_verified = true where id = $1`, [existing.id]);
       logger.info('promoted existing account to admin');
     }
-    // Rotating ADMIN_PASSWORD in the environment rotates the operator password.
-    if (!verifyPassword(ADMIN_PASSWORD, existing.password_hash)) {
+    // The operator password lives in the database: it is set from the console
+    // (Security -> Password) and a restart must not put the old one back. The
+    // environment value seeds the account when it is first created, and
+    // ADMIN_PASSWORD_ROTATE=1 still forces the password back to the env value.
+    if (process.env.ADMIN_PASSWORD_ROTATE === '1' && !verifyPassword(ADMIN_PASSWORD, existing.password_hash)) {
       await pool.query(`update users set password_hash = $2 where id = $1`, [existing.id, hashPassword(ADMIN_PASSWORD)]);
       logger.info('rotated the admin password from the environment');
     }
@@ -279,13 +305,7 @@ export async function seedAdmin(pool: Pool, logger: Logger): Promise<void> {
     logger.info(`seeded admin account ${ADMIN_PHONE}`);
   }
 
-  // Exactly one administrator: if another row somehow holds the role, keep
-  // the ADMIN_PHONE account and demote the rest. Nobody is deleted.
-  const keeper = await repo.findUserByPhone(pool, ADMIN_PHONE);
-  const admins = await repo.listAdmins(pool);
-  for (const admin of admins) {
-    if (admin.id === keeper?.id) continue;
-    await pool.query(`update users set role = 'user' where id = $1`, [admin.id]);
-    logger.info('demoted an extra administrator account to user', { phone: admin.phone });
-  }
+  // The ADMIN_PHONE account is always an administrator. Any other operator is
+  // left exactly as it is: a demo console may have two people who can sign in,
+  // and a boot must not quietly take access away from one of them.
 }

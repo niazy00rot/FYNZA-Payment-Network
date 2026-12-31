@@ -1,0 +1,16 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+const p=await browser.newPage();
+await p.setCacheEnabled(false);
+await p.setViewport({width:430,height:900,deviceScaleFactor:2});
+await p.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+await p.goto(`${B}/forgot`,{waitUntil:'networkidle2'}); await wait(900);
+await p.screenshot({path:'/downloads/forgot-v2-1-account.png'});
+await p.type('#accountNumber','100000000002');
+await Promise.all([p.click('button.btn-primary'), wait(2200)]);
+await p.screenshot({path:'/downloads/forgot-v2-2-reset.png'});
+const txt = await p.evaluate(()=>document.body.innerText.replace(/\n/g,' | '));
+console.log(txt.slice(0,300));
+await browser.close();

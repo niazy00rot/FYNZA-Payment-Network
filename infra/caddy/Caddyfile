@@ -4,6 +4,41 @@
 
 fynza.100.29.47.11.nip.io {
 	encode zstd gzip
+
+	# Security headers. HSTS so a browser never falls back to plain HTTP,
+	# nosniff and DENY framing so a page cannot be sniffed or framed, and a CSP
+	# that keeps scripts on this origin while allowing the inline styles and
+	# data: images the app draws with.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+
+	# The three design concepts are retired: the chosen direction is the app at
+	# /kaff/. Every old link lands there permanently, so a superseded design can
+	# never be shown again. The originals are archived on the host at
+	# /opt/transec/concepts-archive-20261228 and are not served.
+	redir /concepts /kaff/ permanent
+	redir /concepts/* /kaff/ permanent
+
+	# Kaff: the customer app being rebuilt. Static files under its own path,
+	# same origin as the API, so a send flow can be walked on a phone while
+	# the current app keeps serving at the root.
+	redir /kaff /kaff/ 308
+	handle_path /kaff/* {
+		root * /srv/kaff
+		try_files {path} /index.html
+		# the screen itself must never be served from a cache: a fix the owner
+		# cannot see because his browser kept yesterday's page is a defect
+		header Cache-Control "no-cache, must-revalidate"
+		file_server
+	}
+
 	reverse_proxy central:4000
 }
 

@@ -1,0 +1,16 @@
+import puppeteer from 'puppeteer-core';
+const HOST='fynza.100.29.47.11.nip.io', B=`https://${HOST}`;
+const browser=await puppeteer.launch({executablePath:'/usr/bin/google-chrome',headless:'new',args:['--no-sandbox','--disable-dev-shm-usage',`--host-resolver-rules=MAP ${HOST} 100.29.47.11`,'--ignore-certificate-errors']});
+const page=await browser.newPage();
+await page.setCacheEnabled(false);
+await page.setViewport({width:430,height:900,deviceScaleFactor:2});
+await page.evaluateOnNewDocument(()=>localStorage.setItem('transec.theme','dark'));
+const reqs=[];
+page.on('response',(r)=>{ const u=r.url(); if(/\.(js|css)$/.test(u)) reqs.push(`${r.status()} ${u.split('/').pop()}`); });
+await page.goto(`${B}/forgot`,{waitUntil:'networkidle2'});
+await new Promise(r=>setTimeout(r,900));
+await page.screenshot({path:'/downloads/live-forgot-now.png'});
+const text=await page.evaluate(()=>document.body.innerText.replace(/\n/g,' | '));
+const sw=await page.evaluate(async()=>{ const r=await navigator.serviceWorker?.getRegistrations?.(); return r? r.length : -1; });
+console.log(JSON.stringify({assets:reqs, swRegistrations:sw, text:text.slice(0,220)},null,1));
+await browser.close();

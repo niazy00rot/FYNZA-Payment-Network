@@ -46,53 +46,70 @@ export default function Password() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
-      <header>
-        <div className="section-label">Security</div>
-        <h1 className="mt-1 t-2xl fw-700">Password</h1>
-        <p className="mt-1.5 t-sm text-muted dark:text-white/50">The password this account signs in with. The current one is needed before a new one is set, and every other device is signed out when it changes.</p>
+    <div className="mx-auto max-w-[1040px] space-y-6">
+      <header className="page-head">
+        <div className="page-head-main">
+          <span className="eyebrow">Security</span>
+          <h1 className="chic-page-title">Password</h1>
+          <p className="page-line">The password this account signs in with. The current one is needed before a new one is set, and every other device is signed out when it changes.</p>
+        </div>
       </header>
 
-      {changed !== null ? (
-        <p className="rounded-xl bg-success-soft px-3 py-2 text-[12.5px] text-success">
-          Password changed. {changed === 0 ? 'No other device was signed in.' : `${changed} other session${changed === 1 ? '' : 's'} signed out.`} This device stays signed in.
-        </p>
-      ) : null}
+      <div className="page-grid">
+        <aside className="page-rail order-2 lg:order-2">
+          <section className="card p-4">
+            <div className="rail-title">What changing it does</div>
+            <ul className="rail-list">
+              <li>The current password is needed before a new one is set.</li>
+              <li>Every other device is signed out when it changes.</li>
+              <li>Use at least 8 characters, with a capital letter or a number.</li>
+            </ul>
+          </section>
+        </aside>
 
-      <form onSubmit={submit} className="card space-y-4 p-5" noValidate>
-        <div>
-          <label className="label" htmlFor="current">Current password</label>
-          <input id="current" type="password" className="input" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" />
-        </div>
-        <div>
-          <label className="label" htmlFor="next">New password</label>
-          <input id="next" type="password" className="input" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" />
-          <div className="mt-2 flex items-center gap-1.5">
-            {[0, 1, 2, 3].map((step) => (
-              <span
-                key={step}
-                className="h-1.5 flex-1 rounded-full bg-line dark:bg-white/10"
-                style={next && score > step ? { background: STRENGTH_COLOR[score] } : undefined}
-              />
-            ))}
-            <span className="ms-1 w-16 t-2xs" style={{ color: next ? STRENGTH_COLOR[score] : 'rgba(102,112,137,.7)' }}>
-              {next ? STRENGTH_LABEL[score] : ''}
-            </span>
-          </div>
-        </div>
-        <div>
-          <label className="label" htmlFor="repeat">Repeat new password</label>
-          <input id="repeat" type="password" className={`input ${repeat && !matches ? 'border-danger' : ''}`} value={repeat} onChange={(event) => setRepeat(event.target.value)} autoComplete="new-password" />
-          {repeat ? (
-            <p className={`mt-1 text-[11.5px] ${matches ? 'text-success' : 'text-danger'}`}>{matches ? 'Passwords match' : 'Passwords do not match yet'}</p>
+        <div className="order-1 space-y-4 lg:order-1">
+          {changed !== null ? (
+            <p className="rounded-xl bg-success-soft px-3 py-2 text-[13px] text-success">
+              Password changed. {changed === 0 ? 'No other device was signed in.' : `${changed} other session${changed === 1 ? '' : 's'} signed out.`} This device stays signed in.
+            </p>
           ) : null}
+
+          <form onSubmit={submit} className="card space-y-5 p-5 sm:p-6" noValidate>
+            <div>
+              <label className="label block" htmlFor="current">Current password</label>
+              <input id="current" type="password" className="input mt-1.5 w-full" value={current} onChange={(event) => setCurrent(event.target.value)} autoComplete="current-password" />
+            </div>
+            <div>
+              <label className="label block" htmlFor="next">New password</label>
+              <input id="next" type="password" className="input mt-1.5 w-full" value={next} onChange={(event) => setNext(event.target.value)} autoComplete="new-password" />
+              <div className="mt-2 flex items-center gap-1.5">
+                {[0, 1, 2, 3].map((step) => (
+                  <span
+                    key={step}
+                    className="h-1.5 flex-1 rounded-full bg-line dark:bg-white/10"
+                    style={next && score > step ? { background: STRENGTH_COLOR[score] } : undefined}
+                  />
+                ))}
+                <span className="ms-1 w-16 text-[11px]" style={{ color: next ? STRENGTH_COLOR[score] : 'rgba(102,112,137,.7)' }}>
+                  {next ? STRENGTH_LABEL[score] : ''}
+                </span>
+              </div>
+            </div>
+            <div>
+              <label className="label block" htmlFor="repeat">Repeat new password</label>
+              <input id="repeat" type="password" className={`input mt-1.5 w-full ${repeat && !matches ? 'border-danger' : ''}`} value={repeat} onChange={(event) => setRepeat(event.target.value)} autoComplete="new-password" />
+              {repeat ? (
+                <p className={`mt-1.5 text-[13px] ${matches ? 'text-success' : 'text-danger'}`}>{matches ? 'Passwords match' : 'Passwords do not match yet'}</p>
+              ) : null}
+            </div>
+            {error ? <p className="rounded-xl bg-danger-soft px-3 py-2 text-[13px] text-danger">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <button className="btn btn-primary" disabled={busy}>{busy ? <Spinner /> : 'Change password'}</button>
+              <Link to="/sessions" className="btn btn-ghost">Sessions and devices</Link>
+            </div>
+          </form>
         </div>
-        {error ? <p className="t-sm text-danger">{error}</p> : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <button className="btn btn-primary" disabled={busy}>{busy ? <Spinner /> : 'Change password'}</button>
-          <Link to="/sessions" className="btn btn-ghost">Sessions and devices</Link>
-        </div>
-      </form>
+      </div>
     </div>
   );
 }

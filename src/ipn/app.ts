@@ -146,7 +146,7 @@ export function createIpnApp(options: IpnOptions): express.Express {
     }
     const result = await pool.query(
       `select phone, full_name, bank_id, account_number from directory
-       where full_name ilike '%' || $1 || '%' or phone like '%' || $1 || '%'
+       where full_name ilike '%' || $1 || '%' or phone like '%' || $1 || '%' or account_number like $1 || '%'
        order by full_name limit 8`,
       [name],
     );

@@ -95,6 +95,7 @@ export interface CardRow {
   status: string;
   created_at: Date;
   retired_at: Date | null;
+  frozen_at: Date | null;
 }
 
 export interface SecurityAlertRow {
@@ -128,21 +129,29 @@ export function cardDto(row: CardRow) {
     expMonth: row.exp_month,
     expYear: row.exp_year,
     status: row.status,
+    frozen: Boolean(row.frozen_at),
+    frozenAt: row.frozen_at ? new Date(row.frozen_at).toISOString() : null,
     addedAt: new Date(row.created_at).toISOString(),
   };
 }
 
-export function securityAlertDto(row: SecurityAlertRow & { phone?: string | null; full_name?: string | null }) {
+const maskSnapshotPhone = (phone: string) => (phone.length >= 8 ? `${phone.slice(0, 3)}•••••${phone.slice(-2)}` : phone);
+
+export function securityAlertDto(row: SecurityAlertRow & { phone?: string | null; full_name?: string | null; customer_name?: string | null; customer_phone?: string | null }) {
+  const livePhone = row.phone ?? null;
+  const snapshotPhone = row.customer_phone ?? null;
   return {
     id: row.id,
     rule: row.rule,
     userId: row.user_id,
-    phone: row.phone ?? null,
-    fullName: row.full_name ?? null,
+    phone: livePhone ?? (snapshotPhone ? maskSnapshotPhone(snapshotPhone) : null),
+    fullName: row.customer_name ?? row.full_name ?? null,
     accountNumber: row.account_number,
     detail: row.detail,
     status: row.status,
     createdAt: new Date(row.created_at).toISOString(),
+    lane: (row.detail as Record<string, unknown> | null)?.kind === 'REVIEW_ONLY' ? 'review' : 'held',
+    customerGone: !row.full_name,
   };
 }
 
@@ -202,7 +211,7 @@ interface Attempt {
 async function lockAccountForCardChange({ pool, logger }: CardDeps, attempt: Attempt) {
   const alertId = newId('sal');
   await pool.query(
-    `insert into security_alerts (id, user_id, account_number, rule, detail) values ($1,$2,$3,$4,$5)`,
+    `insert into security_alerts (id, user_id, account_number, rule, detail, customer_name, customer_phone) values ($1,$2,$3,$4,$5,(select full_name from users where id=$2),(select phone from users where id=$2))`,
     [
       alertId,
       attempt.userId,
@@ -215,6 +224,11 @@ async function lockAccountForCardChange({ pool, logger }: CardDeps, attempt: Att
         existingLast4: attempt.existing?.last4 ?? null,
         existingHolderName: attempt.existing?.holder_name ?? null,
         reason: 'ONE_CARD_PER_ACCOUNT',
+        reasons: [
+          attempt.rule === CARD_ALERT_RULES.replaced
+            ? 'Replacing the card on an account that already has one is the same takeover shape, so the change is blocked and the account goes to review.'
+            : 'A second card on an account that already has one is how a stolen account is cashed out, so the attempt is blocked and the account goes to review.',
+        ],
       }),
     ],
   );
@@ -358,6 +372,49 @@ export function createCardRouter(deps: CardDeps): express.Router {
 
   router.post('/api/cards', requireUser, attemptCard('add'));
   router.post('/api/cards/replace', requireUser, attemptCard('replace'));
+
+  /**
+   * Freezing keeps the card in place: it stays the one card on the account, so
+   * the one-card rule and every card lookup still see it. Only the money path
+   * is closed while it is frozen.
+   */
+  const setFrozen = (frozen: boolean) => async (req: any, res: Response, next: NextFunction) => {
+    try {
+      const user: UserRow = req.user;
+      const found = await pool.query<CardRow>(`select * from cards where id = $1 and user_id = $2 limit 1`, [req.params.id, user.id]);
+      const card = found.rows[0];
+      if (!card) {
+        res.status(404).json({ code: 'CARD_NOT_FOUND', message: 'There is no such card on this account.' });
+        return;
+      }
+      if (card.status !== 'active') {
+        res.status(409).json({ code: 'CARD_NOT_ACTIVE', message: 'Only the card on the account can be frozen.' });
+        return;
+      }
+      if (Boolean(card.frozen_at) === frozen) {
+        res.json({ card: cardDto(card), changed: false });
+        return;
+      }
+      const updated = await pool.query<CardRow>(
+        `update cards set frozen_at = case when $2 then now() else null end where id = $1 returning *`,
+        [card.id, frozen],
+      );
+      await audit(pool, logger, {
+        action: frozen ? 'CARD_FROZEN' : 'CARD_UNFROZEN',
+        actorUserId: user.id,
+        actorPhone: user.phone,
+        actorRole: user.role,
+        subject: card.last4,
+        detail: { cardId: card.id, accountNumber: user.account_number ?? null },
+      });
+      res.json({ card: cardDto(updated.rows[0]), changed: true });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  router.post('/api/cards/:id/freeze', requireUser, setFrozen(true));
+  router.post('/api/cards/:id/unfreeze', requireUser, setFrozen(false));
 
   return router;
 }

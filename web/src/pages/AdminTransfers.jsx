@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { adminApi } from '../api';
+import { adminApi, downloadCsv } from '../api';
 
-const egp = (minor) => `${(minor / 100).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EGP`;
+import { minorMoney } from '../lib/format';
+const egp = (minor) => minorMoney(minor, true);
 
 const pill = (status) => {
   if (status === 'settled') return 'bg-success-soft text-success';
   if (status === 'refused' || status === 'failed') return 'bg-danger-soft text-danger';
+  if (status === 'held') return 'chip-warn';
   return 'bg-canvas text-muted';
 };
 
@@ -37,7 +39,7 @@ export default function AdminTransfers() {
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-[24px] font-bold tracking-tight">Transfers</h1>
+        <h1 className="chic-page-title">Transfers</h1>
         <p className="text-[13px] text-muted">Every transfer across all five banks, with its status and reference.</p>
       </header>
 
@@ -50,13 +52,24 @@ export default function AdminTransfers() {
           <option value="pending">Pending</option>
         </select>
         <input className="input max-w-[260px]" placeholder="Search reference or account" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} />
-        <span className="ms-auto self-center text-[12px] text-muted">{total} transfers</span>
+        <button
+          className="btn"
+          onClick={() =>
+            downloadCsv(
+              `/api/admin/transfers.csv?status=${encodeURIComponent(status)}&q=${encodeURIComponent(search)}`,
+              'transfers.csv',
+            ).catch((err) => setError(err.message))
+          }
+        >
+          Export CSV
+        </button>
+        <span className="ms-auto self-center text-[13px] text-muted">{total} transfers</span>
       </div>
 
-      {error && <p className="rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger">{error}</p>}
+      {error && <p className="rounded-xl bg-danger-soft px-3 py-2 text-[13px] text-danger">{error}</p>}
 
-      <div className="overflow-x-auto rounded-2xl border border-line bg-white dark:border-white/10 dark:bg-[#0b1226]">
-        <table className="w-full min-w-[760px] text-[12.5px]">
+      <div className="overflow-x-auto rounded-2xl border border-line bg-[var(--color-surface)]">
+        <table className="admin-table w-full min-w-[760px] text-[13px]">
           <thead className="text-[11px] uppercase tracking-wide text-muted">
             <tr>
               <th className="px-3 py-2 text-start">Reference</th>
@@ -71,13 +84,13 @@ export default function AdminTransfers() {
           <tbody>
             {rows.map((row) => (
               <tr key={row.id} className="border-t border-line dark:border-white/10">
-                <td className="px-3 py-2 num">{row.reference}</td>
-                <td className="px-3 py-2">{row.fromName}<div className="text-[11px] text-muted">{row.fromBank}</div></td>
-                <td className="px-3 py-2">{row.toName}<div className="text-[11px] text-muted">{row.toBank}</div></td>
-                <td className="px-3 py-2 text-end num">{egp(row.amountMinor)}</td>
-                <td className="px-3 py-2"><span className={`chip ${pill(row.status)}`}>{row.status}</span>{row.failureCode ? <div className="text-[11px] text-muted">{row.failureCode}</div> : null}</td>
-                <td className="px-3 py-2 text-end num">{row.latencyMs ? `${row.latencyMs} ms` : '—'}</td>
-                <td className="px-3 py-2 text-muted">{new Date(row.createdAt).toLocaleString('en-GB')}</td>
+                <td data-label="Reference" className="px-3 py-2 num">{row.reference}</td>
+                <td data-label="From" className="px-3 py-2">{row.fromName}<div className="text-[11px] text-muted">{row.fromBank}</div></td>
+                <td data-label="To" className="px-3 py-2">{row.toName}<div className="text-[11px] text-muted">{row.toBank}</div></td>
+                <td data-label="Amount" className="px-3 py-2 text-end num">{egp(row.amountMinor)}</td>
+                <td data-label="Status" className="px-3 py-2"><span className={`chip ${pill(row.status)}`}>{row.status}</span>{row.failureCode ? <div className="text-[11px] text-muted">{row.failureCode}</div> : null}</td>
+                <td data-label="Latency" className="px-3 py-2 text-end num">{row.latencyMs ? `${row.latencyMs} ms` : '—'}</td>
+                <td data-label="Time" className="px-3 py-2 text-muted">{new Date(row.createdAt).toLocaleString('en-GB')}</td>
               </tr>
             ))}
             {rows.length === 0 && <tr><td className="px-3 py-6 text-center text-muted" colSpan={7}>No transfers for this filter.</td></tr>}
@@ -86,9 +99,9 @@ export default function AdminTransfers() {
       </div>
 
       <div className="flex items-center justify-between">
-        <button className="btn" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
-        <span className="text-[12px] text-muted">Page {page} of {pages}</span>
-        <button className="btn" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
+        <button className="btn pager-btn" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Previous</button>
+        <span className="text-[13px] text-muted">Page {page} of {pages}</span>
+        <button className="btn pager-btn" disabled={page >= pages} onClick={() => setPage((value) => value + 1)}>Next</button>
       </div>
     </div>
   );
